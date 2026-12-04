@@ -484,6 +484,10 @@ std::pair<float, float> viewAngles(View v) {
     return {std::numbers::pi_v<float> / 4, -isometric_elevation};
   case View::BotLeftFront:
     return {-std::numbers::pi_v<float> / 4, -isometric_elevation};
+  case View::TopFront:
+    // Camera on the +X (front) side, raised by the same isometric pitch as
+    // the corner views, looking toward -X and down.
+    return {0.0f, isometric_elevation};
   }
   return {0.0f, 0.0f};
 }
@@ -561,6 +565,8 @@ std::string_view viewName(View v) {
     return "botrightfront";
   case View::BotLeftFront:
     return "botleftfront";
+  case View::TopFront:
+    return "topfront";
   }
   return "unknown";
 }

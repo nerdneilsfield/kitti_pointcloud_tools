@@ -433,6 +433,17 @@ Options:
 | `--views LIST` | `all` | `all` or comma-separated view names |
 | `--color-by MODE` | `auto` | `auto`, `rgb`, `intensity`, `z`, or `solid` |
 
+`--views` accepts `front`, `right`, `back`, `left`, `top`, `bottom`,
+`toprightfront`, `topleftfront`, `botrightfront`, `botleftfront`, and
+`topfront` (camera on the +X front side raised 35.2644 degrees, looking back
+and down). `topfront` is explicit only; the default `all` set keeps the
+historical 10 views.
+
+```bash
+./build/kpt_render data/000123.pcd -o shot --views topfront \
+  --projection perspective --fov 60
+```
+
 To reproduce the former framing, use
 `--projection perspective --trim-percent 0 --fov 120`.
 

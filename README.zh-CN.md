@@ -354,6 +354,16 @@ order-statistic 尾部，丢弃范围外点，再以 5% margin 正交适配各�
 | `--views LIST` | `all` | `all` 或逗号分隔视角 |
 | `--color-by MODE` | `auto` | `auto`、`rgb`、`intensity`、`z`、`solid` |
 
+`--views` 支持 `front`、`right`、`back`、`left`、`top`、`bottom`、
+`toprightfront`、`topleftfront`、`botrightfront`、`botleftfront` 和
+`topfront`（相机在 +X 前方一侧抬高 35.2644°，朝 −X 后下方看）。
+`topfront` 需显式指定，默认 `all` 仍保持原 10 视角。
+
+```bash
+./build/kpt_render data/000123.pcd -o shot --views topfront \
+  --projection perspective --fov 60
+```
+
 旧构图可用 `--projection perspective --trim-percent 0 --fov 120`。
 
 ### kpt_gui：统一 workbench

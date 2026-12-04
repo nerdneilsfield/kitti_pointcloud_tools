@@ -40,6 +40,8 @@ static kpt::View parseView(const std::string &s) {
     return kpt::View::BotRightFront;
   if (s == "botleftfront")
     return kpt::View::BotLeftFront;
+  if (s == "topfront")
+    return kpt::View::TopFront;
   throw std::runtime_error("unknown view: " + s);
 }
 

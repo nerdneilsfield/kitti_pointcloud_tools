@@ -279,6 +279,7 @@ TEST_CASE("layered compositor resolves automatic intensity ranges per layer") {
   REQUIRE(layered->opaque_layers.size() == 1);
   const auto &draw = layered->opaque_layers.front().draw;
   REQUIRE(draw.style.color_by == kpt::ColorBy::Intensity);
+  REQUIRE(draw.style.color_map == kpt::gui::ColorMap::Viridis);
   REQUIRE(draw.style.intensity_equalize);
   REQUIRE(draw.intensity_cdf_valid);
   REQUIRE(draw.style.scalar_min ==

@@ -37,7 +37,7 @@ enum class IntensityRangeMode { Auto, Manual };
 // viewport, but it still has exactly one background and one set of guides.
 struct LayerStyle {
   ColorBy color_by = ColorBy::Intensity;
-  ColorMap color_map = ColorMap::Turbo;
+  ColorMap color_map = ColorMap::Viridis;
   float point_size = 3.0F;
   float noise_size_scale = 1.0F;
   float opacity = 1.0F;

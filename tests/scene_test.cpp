@@ -16,6 +16,19 @@ using kpt::gui::Scene;
 
 Eigen::Vector3d point(double x, double y, double z) { return {x, y, z}; }
 
+TEST_CASE("new scene layers default to Viridis without overriding custom styles") {
+  Scene scene;
+  const auto layer = scene.addLayer("intensity");
+  REQUIRE(scene.findLayer(layer));
+  CHECK(scene.findLayer(layer)->style().color_by == kpt::ColorBy::Intensity);
+  CHECK(scene.findLayer(layer)->style().color_map == kpt::gui::ColorMap::Viridis);
+
+  auto style = scene.findLayer(layer)->style();
+  style.color_map = kpt::gui::ColorMap::Turbo;
+  REQUIRE(scene.setLayerStyle(layer, style));
+  CHECK(scene.findLayer(layer)->style().color_map == kpt::gui::ColorMap::Turbo);
+}
+
 TEST_CASE("scene allocates monotonic runtime IDs for stable source keys") {
   Scene scene;
 

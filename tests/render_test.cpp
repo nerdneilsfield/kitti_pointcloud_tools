@@ -409,6 +409,8 @@ TEST_CASE("render view names are stable", "[render]") {
       "botrightfront", "botleftfront"};
   for (std::size_t index = 0; index < views.size(); ++index)
     REQUIRE(kpt::viewName(views[index]) == names[index]);
+  // The explicit front-above view is not part of the historical default set.
+  CHECK(kpt::viewName(kpt::View::TopFront) == "topfront");
 }
 
 TEST_CASE("render color mode names are stable", "[render]") {

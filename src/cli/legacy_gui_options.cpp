@@ -119,6 +119,8 @@ std::optional<View> parseView(std::string_view value) {
     return View::BotRightFront;
   if (value == "botleftfront")
     return View::BotLeftFront;
+  if (value == "topfront")
+    return View::TopFront;
   return std::nullopt;
 }
 

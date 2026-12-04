@@ -349,6 +349,12 @@ namespace kpt::gui {
 
 class AppTestAccess {
 public:
+  static ColorMap mainColorMap(const App &app) {
+    return app.main_style_.color_map;
+  }
+
+  static int colorMapSelection(const App &app) { return app.color_map_; }
+
   static std::optional<std::filesystem::path>
   decodeUiPath(App &app, std::string_view value) {
     return app.decodeUiPath(value, "Test input path");
@@ -811,6 +817,23 @@ public:
 };
 
 } // namespace kpt::gui
+
+TEST_CASE("GUI defaults to Viridis and preserves explicit startup palettes",
+          "[gui][style]") {
+  kpt::gui::App app(std::make_unique<FakeRenderer>(),
+                    std::make_unique<FakeRenderer>());
+  using Access = kpt::gui::AppTestAccess;
+  using kpt::gui::ColorMap;
+  CHECK(Access::mainColorMap(app) == ColorMap::Viridis);
+  CHECK(Access::colorMapSelection(app) == static_cast<int>(ColorMap::Viridis));
+
+  kpt::gui::ViewportStyle style;
+  CHECK(style.color_map == ColorMap::Viridis);
+  style.color_map = ColorMap::Turbo;
+  app.setStartupStyle(style);
+  CHECK(Access::mainColorMap(app) == ColorMap::Turbo);
+  CHECK(Access::colorMapSelection(app) == static_cast<int>(ColorMap::Turbo));
+}
 
 TEST_CASE("GUI accepts paths copied with surrounding double quotes",
           "[gui][path][utf8]") {

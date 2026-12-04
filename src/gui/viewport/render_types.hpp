@@ -63,7 +63,7 @@ enum class ColorMap {
 
 struct ViewportStyle {
   ColorBy color_by = ColorBy::Intensity;
-  ColorMap color_map = ColorMap::Turbo;
+  ColorMap color_map = ColorMap::Viridis;
   float point_size = 3.0F;
   float noise_size_scale = 1.0F;
   Eigen::Vector3f background = Eigen::Vector3f::Zero();

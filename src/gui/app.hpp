@@ -295,7 +295,7 @@ private:
 
   ViewportStyle main_style_;
   int color_by_ = 0;
-  int color_map_ = 0;
+  int color_map_ = static_cast<int>(main_style_.color_map);
   bool equalize_ = true;
   float point_size_ = 3.0F;
   float background_[3] = {0.0F, 0.0F, 0.0F};

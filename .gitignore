@@ -85,3 +85,4 @@ android/.kotlin/
 android/local.properties
 android/app/.cxx/
 .superpowers/
+.cw/

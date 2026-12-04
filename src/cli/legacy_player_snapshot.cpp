@@ -12,11 +12,11 @@ namespace kpt::cli {
 namespace {
 
 bool isKnownViewName(std::string_view candidate) {
-  constexpr std::array<View, 10> views = {
+  constexpr std::array<View, 11> views = {
       View::Front,         View::Right,        View::Back,
       View::Left,          View::Top,          View::Bottom,
       View::TopRightFront, View::TopLeftFront, View::BotRightFront,
-      View::BotLeftFront};
+      View::BotLeftFront,  View::TopFront};
   return std::ranges::any_of(
       views, [candidate](View view) { return viewName(view) == candidate; });
 }

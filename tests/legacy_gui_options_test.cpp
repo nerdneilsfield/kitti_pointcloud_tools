@@ -150,7 +150,7 @@ TEST_CASE("legacy player parser preserves snapshot contract", "[cli][player]") {
       "--input-dir", "frames", "--snapshot", "输出/前缀", "--snapshot-w", "800",
       "--snapshot-h", "600", "--snapshot-projection", "perspective",
       "--snapshot-trim-percent", "2.5", "--snapshot-fov", "90",
-      "--snapshot-views", "front, top,botleftfront"});
+      "--snapshot-views", "front, top,topfront,botleftfront"});
 
   REQUIRE(parsed);
   REQUIRE(parsed.value->snapshot);
@@ -164,6 +164,7 @@ TEST_CASE("legacy player parser preserves snapshot contract", "[cli][player]") {
   CHECK(snapshot.overwrite);
   CHECK(snapshot.views == std::vector<kpt::View>{kpt::View::Front,
                                                  kpt::View::Top,
+                                                 kpt::View::TopFront,
                                                  kpt::View::BotLeftFront});
 }
 

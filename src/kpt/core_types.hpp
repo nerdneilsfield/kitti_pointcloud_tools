@@ -16,7 +16,8 @@ enum class View {
   TopRightFront,
   TopLeftFront,
   BotRightFront,
-  BotLeftFront
+  BotLeftFront,
+  TopFront
 };
 
 } // namespace kpt

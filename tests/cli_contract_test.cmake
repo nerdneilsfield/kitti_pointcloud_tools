@@ -28,4 +28,16 @@ if(DEFINED KPT_RENDER)
     message(FATAL_ERROR "kpt_render did not normalize duplicate views")
   endif()
   file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/cli-contract_front.png")
+
+  file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/cli-contract_topfront.png")
+  execute_process(
+    COMMAND "${KPT_RENDER}" "${CMAKE_CURRENT_LIST_DIR}/../test/data/tiny.xyz"
+            -o "${CMAKE_CURRENT_BINARY_DIR}/cli-contract"
+            --views topfront --overwrite
+    RESULT_VARIABLE topfront_status OUTPUT_QUIET ERROR_QUIET)
+  if(NOT topfront_status EQUAL 0 OR
+     NOT EXISTS "${CMAKE_CURRENT_BINARY_DIR}/cli-contract_topfront.png")
+    message(FATAL_ERROR "kpt_render did not write cli-contract_topfront.png")
+  endif()
+  file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/cli-contract_topfront.png")
 endif()
