@@ -1,4 +1,5 @@
 #include "gui/dialog_paths.hpp"
+#include "gui/ui_path.hpp"
 
 #include "platform/utf8_path.hpp"
 
@@ -81,7 +82,7 @@ platform::PlatformResult<fs::path>
 dialogInitialDirectory(std::string_view current, bool directory) {
   fs::path candidate;
   if (!current.empty()) {
-    auto supplied = platform::pathFromUtf8(current);
+    auto supplied = platform::pathFromUtf8(unquoteUiPath(current));
     if (!supplied)
       return supplied.error();
     const auto &supplied_path = supplied.value();

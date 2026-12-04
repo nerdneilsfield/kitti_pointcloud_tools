@@ -349,6 +349,11 @@ namespace kpt::gui {
 
 class AppTestAccess {
 public:
+  static std::optional<std::filesystem::path>
+  decodeUiPath(App &app, std::string_view value) {
+    return app.decodeUiPath(value, "Test input path");
+  }
+
   static std::uint64_t advanceSequence(App &app) {
     return ++app.sequence_generation_;
   }
@@ -806,6 +811,37 @@ public:
 };
 
 } // namespace kpt::gui
+
+TEST_CASE("GUI accepts paths copied with surrounding double quotes",
+          "[gui][path][utf8]") {
+  kpt::gui::App app(std::make_unique<FakeRenderer>(),
+                    std::make_unique<FakeRenderer>());
+  for (const std::string path : {
+           R"(C:\Point Clouds\点云 帧.pcd)",
+           R"(\\server\share\cloud.pcd)", R"(C:\)",
+           "/tmp/点云 帧.pcd", "relative path/cloud.pcd"}) {
+    CAPTURE(path);
+    const auto expected = kpt::platform::pathFromUtf8(path);
+    REQUIRE(expected);
+    for (const auto &input : {path, "\"" + path + "\""}) {
+      const auto decoded = kpt::gui::AppTestAccess::decodeUiPath(app, input);
+      REQUIRE(decoded);
+      CHECK(*decoded == expected.value());
+    }
+  }
+
+  // Do not trim valid filename data or remove unmatched/interior quotes.
+  for (const std::string path : {"", " spaced path ", "'cloud.pcd'",
+                                 "\"cloud.pcd", "cloud.pcd\"",
+                                 "cloud\"name.pcd"}) {
+    CAPTURE(path);
+    const auto expected = kpt::platform::pathFromUtf8(path);
+    REQUIRE(expected);
+    const auto decoded = kpt::gui::AppTestAccess::decodeUiPath(app, path);
+    REQUIRE(decoded);
+    CHECK(*decoded == expected.value());
+  }
+}
 
 TEST_CASE("playback engine owns transport transitions", "[gui][player]") {
   using Engine = kpt::gui::PlaybackEngine;

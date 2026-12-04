@@ -131,6 +131,23 @@ TEST_CASE("file dialog anchors ancestor sibling and UTF-8 selections",
   REQUIRE(current.value() == chinese);
 }
 
+TEST_CASE("file dialog starts in a quoted GUI input directory",
+          "[dialog][path][utf8]") {
+  TemporaryTree tree;
+  const auto directory = tree.root / nativePath("点云 directory");
+  fs::create_directories(directory);
+
+  const auto folder = kpt::gui::dialogInitialDirectory(
+      "\"" + asUtf8(directory) + "\"", true);
+  REQUIRE(folder);
+  CHECK(folder.value() == directory);
+
+  const auto file = kpt::gui::dialogInitialDirectory(
+      "\"" + asUtf8(directory / "cloud.pcd") + "\"", false);
+  REQUIRE(file);
+  CHECK(file.value() == directory);
+}
+
 TEST_CASE("file dialog exposes existing quick access directories",
           "[dialog][places]") {
   TemporaryTree tree;

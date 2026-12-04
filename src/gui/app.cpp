@@ -13,6 +13,7 @@
 #include "gui/app.hpp"
 #include "gui/inspection_share.hpp"
 #include "gui/measurement_overlay.hpp"
+#include "gui/ui_path.hpp"
 #ifndef KPT_WEB_BUILD
 #include "gui/dialog_paths.hpp"
 #include "gui/inspection_export.hpp"
@@ -2739,7 +2740,7 @@ void App::openDialog(DialogTarget target, const char *title, bool directory,
   config.path = std::move(initial_directory_utf8).value();
 
   if (!current.empty()) {
-    auto current_path = platform::pathFromUtf8(current);
+    auto current_path = platform::pathFromUtf8(unquoteUiPath(current));
     if (!current_path) {
       log("File dialog path error: " + current_path.error().message);
       return;
@@ -2960,7 +2961,7 @@ void App::log(std::string message) {
 
 std::optional<std::filesystem::path>
 App::decodeUiPath(std::string_view value, std::string_view purpose) {
-  auto decoded = platform::pathFromUtf8(value);
+  auto decoded = platform::pathFromUtf8(unquoteUiPath(value));
   if (!decoded) {
     log(std::string(purpose) + ": " + decoded.error().message);
     return std::nullopt;
