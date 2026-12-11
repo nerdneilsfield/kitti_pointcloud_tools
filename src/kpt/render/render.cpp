@@ -18,6 +18,7 @@
 #include <numbers>
 #include <optional>
 #include <random>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -39,8 +40,22 @@ struct TemporaryImageFile {
   std::unique_ptr<platform::NativeOutputFile> output;
 };
 
+using ScalarColor = std::array<float, 3>;
+
+ScalarColor palette5(float value, const std::array<ScalarColor, 5> &stops) {
+  const float position = value * 4.0F;
+  const auto low = std::min(static_cast<std::size_t>(position), std::size_t{3});
+  ScalarColor color;
+  for (std::size_t channel = 0; channel < color.size(); ++channel) {
+    color[channel] = std::lerp(stops[low][channel], stops[low + 1][channel],
+                               position - static_cast<float>(low));
+  }
+  return color;
+}
+
 struct RenderColorMapping {
   RenderColorMode mode = RenderColorMode::Solid;
+  std::optional<RenderColorMap> map;
   float intensity_min = 0.0F;
   float intensity_max = 1.0F;
   float z_min = 0.0F;
@@ -76,11 +91,28 @@ struct RenderColorMapping {
             static_cast<std::uint8_t>(96.0F * (1.0F - blend) + 32.0F * blend)};
   }
 
+  [[nodiscard]] std::array<std::uint8_t, 3>
+  paletteColor(float value, float minimum, float maximum) const {
+    const auto low = static_cast<double>(minimum);
+    const auto high = static_cast<double>(maximum);
+    const float normalized =
+        low < high && std::isfinite(value)
+            ? static_cast<float>((static_cast<double>(value) - low) /
+                                 (high - low))
+            : 0.5F;
+    const auto rgb = evaluateRenderColorMap(*map, normalized);
+    return {static_cast<std::uint8_t>(std::lround(rgb[0] * 255.0F)),
+            static_cast<std::uint8_t>(std::lround(rgb[1] * 255.0F)),
+            static_cast<std::uint8_t>(std::lround(rgb[2] * 255.0F))};
+  }
+
   [[nodiscard]] std::array<std::uint8_t, 3> color(const PointT &point) const {
     switch (mode) {
     case RenderColorMode::RGB:
       return {point.r, point.g, point.b};
     case RenderColorMode::Intensity: {
+      if (map)
+        return paletteColor(point.intensity, intensity_min, intensity_max);
       if (!std::isfinite(point.intensity))
         return {220, 220, 220};
       const auto value =
@@ -88,7 +120,8 @@ struct RenderColorMapping {
       return {value, value, value};
     }
     case RenderColorMode::Z:
-      return heightColor(point.z, z_min, z_max);
+      return map ? paletteColor(point.z, z_min, z_max)
+                 : heightColor(point.z, z_min, z_max);
     case RenderColorMode::Solid:
       return {220, 220, 220};
     case RenderColorMode::Auto:
@@ -167,6 +200,7 @@ public:
           !std::isfinite(y) || !std::isfinite(depth) || depth <= 0.0F)
         continue;
 
+      const auto color = color_mapping.color(pt);
       for (float dy = -point_size; dy <= point_size; dy++) {
         for (float dx = -point_size; dx <= point_size; dx++) {
           const float projected_x = x + dx;
@@ -185,7 +219,6 @@ public:
             continue;
           z_buffer[pixel_index] = depth;
 
-          const auto color = color_mapping.color(pt);
           auto *pixel = image.pixel(pixel_x, pixel_y);
           pixel[0] = color[0];
           pixel[1] = color[1];
@@ -257,7 +290,8 @@ struct CloudBoundingBox {
   }
 
   [[nodiscard]] RenderColorMapping
-  colorMapping(RenderColorMode requested) const {
+  colorMapping(RenderColorMode requested,
+               std::optional<RenderColorMap> map) const {
     RenderColorMode resolved = requested;
     if (resolved == RenderColorMode::Auto) {
       resolved = has_visible_rgb
@@ -265,7 +299,11 @@ struct CloudBoundingBox {
                      : (has_finite_intensity ? RenderColorMode::Intensity
                                              : RenderColorMode::Solid);
     }
-    return {resolved, intensity_min, intensity_max, min_pt.z(), max_pt.z()};
+    if (map && resolved == RenderColorMode::Intensity &&
+        !(intensity_min < intensity_max))
+      resolved = RenderColorMode::Z;
+    return {resolved,      map,        intensity_min,
+            intensity_max, min_pt.z(), max_pt.z()};
   }
 };
 
@@ -359,9 +397,13 @@ struct CameraBasis {
   Eigen::Vector3f back;
 };
 
+Eigen::Vector3f cameraBack(float theta, float phi) {
+  return {std::cos(phi) * std::cos(theta), std::cos(phi) * std::sin(theta),
+          std::sin(phi)};
+}
+
 CameraBasis cameraBasis(float theta, float phi) {
-  const Eigen::Vector3f back(std::cos(phi) * std::cos(theta),
-                             std::cos(phi) * std::sin(theta), std::sin(phi));
+  const auto back = cameraBack(theta, phi);
   const Eigen::Vector3f forward = -back;
   const Eigen::Vector3f up_hint =
       std::abs(forward.dot(Eigen::Vector3f::UnitZ())) > 0.99F
@@ -369,6 +411,16 @@ CameraBasis cameraBasis(float theta, float phi) {
           : Eigen::Vector3f::UnitZ();
   const Eigen::Vector3f right = forward.cross(up_hint).normalized();
   return {right, right.cross(forward).normalized(), back};
+}
+
+CameraBasis cameraBasis(CameraAngle angle) {
+  constexpr float radians_per_degree = std::numbers::pi_v<float> / 180.0F;
+  const float theta =
+      std::remainder(angle.azimuth_deg, 360.0F) * radians_per_degree;
+  const auto back = cameraBack(theta, angle.elevation_deg * radians_per_degree);
+  // The heading still defines a horizontal right vector at either pole.
+  const Eigen::Vector3f right(-std::sin(theta), std::cos(theta), 0.0F);
+  return {right, back.cross(right), back};
 }
 
 Eigen::Matrix4f createViewMatrix(const Eigen::Vector3f &center,
@@ -492,6 +544,90 @@ std::pair<float, float> viewAngles(View v) {
   return {0.0f, 0.0f};
 }
 
+void validateRenderOpts(const RenderOpts &opts, std::string_view caller,
+                        std::stop_token stop) {
+  if (renderColorModeName(opts.color_mode) == "unknown")
+    throw std::invalid_argument(std::string(caller) +
+                                " received an invalid color mode");
+  if (renderProjectionName(opts.projection) == "unknown")
+    throw std::invalid_argument(std::string(caller) +
+                                " received an invalid projection");
+  if (!std::isfinite(opts.trim_percent) || opts.trim_percent < 0.0F ||
+      opts.trim_percent >= 50.0F) {
+    throw std::invalid_argument("render trim percent must be in [0, 50)");
+  }
+  if (opts.projection == RenderProjection::Perspective &&
+      (!std::isfinite(opts.fov) || opts.fov <= 0.0F || opts.fov >= 180.0F)) {
+    throw std::invalid_argument("render FOV must be in (0, 180)");
+  }
+  if (stop.stop_requested())
+    throw OperationCancelled();
+}
+
+ImageRGB8 renderFrame(const PointCloudIRGBConstPtr &cloud,
+                      const RenderOpts &opts, SimpleRenderer &renderer,
+                      const CloudAnalysis &analysis,
+                      const RenderColorMapping &color_mapping,
+                      const CameraBasis &camera, std::stop_token stop) {
+  const auto &bbox = analysis.framed;
+  ImageRGB8 image;
+  const auto include_point = [&analysis](const PointT &point) {
+    return analysis.contains(point);
+  };
+  if (opts.projection == RenderProjection::Orthographic) {
+    const OrthographicFrame frame =
+        orthographicFrame(bbox, camera, opts.width, opts.height);
+    const auto project_point = [&bbox, &camera, frame,
+                                &opts](const PointT &point, float &x, float &y,
+                                       float &depth) {
+      const Eigen::Vector3f offset =
+          Eigen::Vector3f(point.x, point.y, point.z) - bbox.center;
+      x = static_cast<float>(opts.width) * 0.5F +
+          (camera.right.dot(offset) - frame.projected_center_x) * frame.scale;
+      y = static_cast<float>(opts.height) * 0.5F -
+          (camera.up.dot(offset) - frame.projected_center_y) * frame.scale;
+      depth = 1.0F + frame.nearest_back - camera.back.dot(offset);
+      return true;
+    };
+    image = renderer.render(cloud, bbox.points, color_mapping, include_point,
+                            project_point, stop);
+  } else {
+    float optimal_distance = 0.0F;
+    if (bbox.max_dimension > 0.0F) {
+      optimal_distance =
+          optimalDistance(bbox, camera, opts.width, opts.height, opts.fov);
+    }
+    if (optimal_distance <= 0.0F || !std::isfinite(optimal_distance))
+      optimal_distance = 1.0F;
+    const Eigen::Matrix4f view_matrix =
+        createViewMatrix(bbox.center, camera, optimal_distance);
+    if (!view_matrix.allFinite())
+      throw std::overflow_error("cloud camera exceeds renderer range");
+    const float focal_length =
+        static_cast<float>(opts.width) /
+        (2.0F * std::tan(opts.fov * std::numbers::pi_v<float> / 360.0F));
+    const auto project_point = [&view_matrix, focal_length,
+                                &opts](const PointT &point, float &x, float &y,
+                                       float &depth) {
+      const Eigen::Vector4f camera_point =
+          view_matrix * Eigen::Vector4f(point.x, point.y, point.z, 1.0F);
+      depth = -camera_point.z();
+      if (depth <= 0.0F)
+        return false;
+      x = camera_point.x() * focal_length / depth +
+          static_cast<float>(opts.width) * 0.5F;
+      y = static_cast<float>(opts.height) * 0.5F -
+          camera_point.y() * focal_length / depth;
+      return true;
+    };
+    image = renderer.render(cloud, bbox.points, color_mapping, include_point,
+                            project_point, stop);
+  }
+  if (stop.stop_requested())
+    throw OperationCancelled();
+  return image;
+}
+
 struct PngSink {
   platform::NativeOutputFile *output = nullptr;
   std::optional<platform::PlatformError> error;
@@ -597,6 +733,130 @@ std::string_view renderProjectionName(RenderProjection projection) {
   return "unknown";
 }
 
+std::array<float, 3> evaluateRenderColorMap(RenderColorMap map, float value) {
+  const float x = std::isnan(value) ? 0.5F : std::clamp(value, 0.0F, 1.0F);
+  // Coefficients and stops from the Metal and OpenGL point shaders.
+  switch (map) {
+  case RenderColorMap::Turbo: {
+    constexpr std::array<std::array<float, 6>, 3> coefficients{{
+        {0.13572138F, 4.61539260F, -42.66032258F, 132.13108234F, -152.94239396F,
+         59.28637943F},
+        {0.09140261F, 2.19418839F, 4.84296658F, -14.18503333F, 4.27729857F,
+         2.82956604F},
+        {0.10667330F, 12.64194608F, -60.58204836F, 110.36276771F, -89.90310912F,
+         27.34824973F},
+    }};
+    ScalarColor color;
+    for (std::size_t channel = 0; channel < color.size(); ++channel) {
+      float sample = 0.0F;
+      for (auto coefficient : coefficients[channel] | std::views::reverse)
+        sample = sample * x + coefficient;
+      color[channel] = std::clamp(sample, 0.0F, 1.0F);
+    }
+    return color;
+  }
+  case RenderColorMap::Viridis:
+    return palette5(x, {{{0.267004F, 0.004874F, 0.329415F},
+                         {0.229739F, 0.322361F, 0.545706F},
+                         {0.127568F, 0.566949F, 0.550556F},
+                         {0.369214F, 0.788888F, 0.382914F},
+                         {0.993248F, 0.906157F, 0.143936F}}});
+  case RenderColorMap::Plasma:
+    return palette5(x, {{{0.050383F, 0.029803F, 0.527975F},
+                         {0.494877F, 0.011990F, 0.657865F},
+                         {0.798216F, 0.280197F, 0.469538F},
+                         {0.973416F, 0.585761F, 0.251540F},
+                         {0.940015F, 0.975158F, 0.131326F}}});
+  case RenderColorMap::Inferno:
+    return palette5(x, {{{0.001462F, 0.000466F, 0.013866F},
+                         {0.341500F, 0.062300F, 0.429400F},
+                         {0.735700F, 0.215900F, 0.330200F},
+                         {0.978400F, 0.557900F, 0.034900F},
+                         {0.988362F, 0.998364F, 0.644924F}}});
+  case RenderColorMap::Magma:
+    return palette5(x, {{{0.001462F, 0.000466F, 0.013866F},
+                         {0.316654F, 0.071690F, 0.485380F},
+                         {0.716387F, 0.214982F, 0.475290F},
+                         {0.986700F, 0.535582F, 0.382210F},
+                         {0.987053F, 0.991438F, 0.749504F}}});
+  case RenderColorMap::Grayscale:
+    return {x, x, x};
+  case RenderColorMap::Hot:
+    return palette5(x, {{{0.0F, 0.0F, 0.0F},
+                         {0.5F, 0.0F, 0.0F},
+                         {1.0F, 0.5F, 0.0F},
+                         {1.0F, 1.0F, 0.5F},
+                         {1.0F, 1.0F, 1.0F}}});
+  case RenderColorMap::Jet:
+    return palette5(x, {{{0.0F, 0.0F, 0.5F},
+                         {0.0F, 0.0F, 1.0F},
+                         {0.0F, 1.0F, 1.0F},
+                         {1.0F, 1.0F, 0.0F},
+                         {1.0F, 0.0F, 0.0F}}});
+  case RenderColorMap::Spring:
+    return {1.0F, x, 1.0F - x};
+  case RenderColorMap::Autumn:
+    return {1.0F, x, 0.0F};
+  }
+  throw std::invalid_argument("unknown render colormap");
+}
+
+CameraAngle cameraAngle(View view) {
+  if (view == View::Top)
+    return {-90.0F, 90.0F};
+  if (view == View::Bottom)
+    return {90.0F, -90.0F};
+  const auto [theta, phi] = viewAngles(view);
+  constexpr float degrees_per_radian = 180.0F / std::numbers::pi_v<float>;
+  return {theta * degrees_per_radian, phi * degrees_per_radian};
+}
+
+CameraAngle interpolateCameraAngle(std::span<const CameraAngle> views,
+                                   std::size_t frame, std::size_t frame_count) {
+  if (views.empty() || frame >= frame_count)
+    throw std::invalid_argument("camera path requires views and a valid frame");
+  if (views.size() == 1 || frame == 0)
+    return views.front();
+  if (frame == frame_count - 1)
+    return views.back();
+
+  const double position = static_cast<double>(frame) /
+                          static_cast<double>(frame_count - 1) *
+                          static_cast<double>(views.size() - 1);
+  const auto segment =
+      std::min(static_cast<std::size_t>(position), views.size() - 2);
+  const double t = position - static_cast<double>(segment);
+  const double smooth = t * t * (3.0 - 2.0 * t);
+  const auto [azimuth, elevation] = views[segment];
+  const auto [next_azimuth, next_elevation] = views[segment + 1];
+  const double turn = std::remainder(
+      static_cast<double>(next_azimuth) - static_cast<double>(azimuth), 360.0);
+  return {static_cast<float>(std::remainder(azimuth, 360.0) + smooth * turn),
+          static_cast<float>(std::lerp(static_cast<double>(elevation),
+                                       static_cast<double>(next_elevation),
+                                       smooth))};
+}
+
+ImageRGB8 renderCameraView(const PointCloudIRGBConstPtr &cloud,
+                           const RenderOpts &opts, CameraAngle angle,
+                           std::stop_token stop) {
+  if (!cloud)
+    throw std::invalid_argument("renderCameraView requires a cloud");
+  if (!std::isfinite(angle.azimuth_deg) ||
+      !std::isfinite(angle.elevation_deg) || angle.elevation_deg < -90.0F ||
+      angle.elevation_deg > 90.0F) {
+    throw std::invalid_argument(
+        "camera angles must be finite with elevation in [-90, 90]");
+  }
+  validateRenderOpts(opts, "renderCameraView", stop);
+  SimpleRenderer renderer(opts.width, opts.height);
+  const auto analysis = analyzeCloud(cloud, opts.trim_percent, stop);
+  const auto mapping =
+      analysis.framed.colorMapping(opts.color_mode, opts.color_map);
+  return renderFrame(cloud, opts, renderer, analysis, mapping,
+                     cameraBasis(angle), stop);
+}
+
 ImageWriteStatus writeImageAtomic(const std::filesystem::path &output,
                                   ImageView image, bool overwrite,
                                   std::stop_token stop) {
@@ -652,22 +912,7 @@ std::vector<RenderResult> renderMultiView(const PointCloudIRGBConstPtr &cloud,
     if (viewName(view) == "unknown")
       throw std::invalid_argument("renderMultiView received an invalid view");
   }
-  if (renderColorModeName(opts.color_mode) == "unknown")
-    throw std::invalid_argument(
-        "renderMultiView received an invalid color mode");
-  if (renderProjectionName(opts.projection) == "unknown")
-    throw std::invalid_argument(
-        "renderMultiView received an invalid projection");
-  if (!std::isfinite(opts.trim_percent) || opts.trim_percent < 0.0F ||
-      opts.trim_percent >= 50.0F) {
-    throw std::invalid_argument("render trim percent must be in [0, 50)");
-  }
-  if (opts.projection == RenderProjection::Perspective &&
-      (!std::isfinite(opts.fov) || opts.fov <= 0.0F || opts.fov >= 180.0F)) {
-    throw std::invalid_argument("render FOV must be in (0, 180)");
-  }
-  if (stop.stop_requested())
-    throw OperationCancelled();
+  validateRenderOpts(opts, "renderMultiView", stop);
   SimpleRenderer renderer(opts.width, opts.height);
 
   // Degenerate (empty) cloud: still produce correctly-sized black frames so
@@ -680,7 +925,8 @@ std::vector<RenderResult> renderMultiView(const PointCloudIRGBConstPtr &cloud,
         "RGB coloring requested but cloud has no visible RGB values; use "
         "auto, intensity, z, or solid");
   }
-  const RenderColorMapping color_mapping = bbox.colorMapping(opts.color_mode);
+  const RenderColorMapping color_mapping =
+      bbox.colorMapping(opts.color_mode, opts.color_map);
   const RenderCloudStats cloud_stats = analysis.stats();
 
   std::vector<RenderResult> results;
@@ -691,61 +937,8 @@ std::vector<RenderResult> renderMultiView(const PointCloudIRGBConstPtr &cloud,
       throw OperationCancelled();
     auto [theta, phi] = viewAngles(v);
     const CameraBasis camera = cameraBasis(theta, phi);
-    ImageRGB8 image;
-    const auto include_point = [&analysis](const PointT &point) {
-      return analysis.contains(point);
-    };
-    if (opts.projection == RenderProjection::Orthographic) {
-      const OrthographicFrame frame =
-          orthographicFrame(bbox, camera, opts.width, opts.height);
-      const auto project_point = [&bbox, &camera, frame,
-                                  &opts](const PointT &point, float &x,
-                                         float &y, float &depth) {
-        const Eigen::Vector3f offset =
-            Eigen::Vector3f(point.x, point.y, point.z) - bbox.center;
-        x = static_cast<float>(opts.width) * 0.5F +
-            (camera.right.dot(offset) - frame.projected_center_x) * frame.scale;
-        y = static_cast<float>(opts.height) * 0.5F -
-            (camera.up.dot(offset) - frame.projected_center_y) * frame.scale;
-        depth = 1.0F + frame.nearest_back - camera.back.dot(offset);
-        return true;
-      };
-      image = renderer.render(cloud, bbox.points, color_mapping, include_point,
-                              project_point, stop);
-    } else {
-      float optimal_distance = 0.0F;
-      if (bbox.max_dimension > 0.0F) {
-        optimal_distance =
-            optimalDistance(bbox, camera, opts.width, opts.height, opts.fov);
-      }
-      if (optimal_distance <= 0.0F || !std::isfinite(optimal_distance))
-        optimal_distance = 1.0F;
-      const Eigen::Matrix4f view_matrix =
-          createViewMatrix(bbox.center, camera, optimal_distance);
-      if (!view_matrix.allFinite())
-        throw std::overflow_error("cloud camera exceeds renderer range");
-      const float focal_length =
-          static_cast<float>(opts.width) /
-          (2.0F * std::tan(opts.fov * std::numbers::pi_v<float> / 360.0F));
-      const auto project_point = [&view_matrix, focal_length,
-                                  &opts](const PointT &point, float &x,
-                                         float &y, float &depth) {
-        const Eigen::Vector4f camera_point =
-            view_matrix * Eigen::Vector4f(point.x, point.y, point.z, 1.0F);
-        depth = -camera_point.z();
-        if (depth <= 0.0F)
-          return false;
-        x = camera_point.x() * focal_length / depth +
-            static_cast<float>(opts.width) * 0.5F;
-        y = static_cast<float>(opts.height) * 0.5F -
-            camera_point.y() * focal_length / depth;
-        return true;
-      };
-      image = renderer.render(cloud, bbox.points, color_mapping, include_point,
-                              project_point, stop);
-    }
-    if (stop.stop_requested())
-      throw OperationCancelled();
+    auto image = renderFrame(cloud, opts, renderer, analysis, color_mapping,
+                             camera, stop);
 
     results.push_back(
         {std::string(viewName(v)), std::move(image), cloud_stats});

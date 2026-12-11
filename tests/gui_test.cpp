@@ -1572,6 +1572,28 @@ TEST_CASE("viewer load failure logs full path and job remains failed",
   REQUIRE(app.launchError()->find(missing_path) != std::string::npos);
 }
 
+TEST_CASE("viewer reports an invalid path source key as a launch failure",
+          "[gui][app]") {
+  kpt::gui::App app(std::make_unique<FakeRenderer>(),
+                    std::make_unique<FakeRenderer>());
+  const auto invalid = std::filesystem::temp_directory_path() / "bad\nscan.pcd";
+  REQUIRE_NOTHROW(app.startViewer(invalid));
+  REQUIRE(app.launchError());
+  CHECK(app.launchError()->find("source path must normalize") != std::string::npos);
+  CHECK(kpt::gui::AppTestAccess::hasLogContaining(app, "Failed to load"));
+}
+
+#ifdef _WIN32
+TEST_CASE("viewer queues a UNC file load for the job system", "[gui][app][unc]") {
+  kpt::gui::App app(std::make_unique<FakeRenderer>(),
+                    std::make_unique<FakeRenderer>());
+  const std::filesystem::path path{LR"(\\localhost\kpt-no-such-share\scan.pcd)"};
+  REQUIRE_NOTHROW(app.startViewer(path));
+  REQUIRE_FALSE(app.launchError());
+  CHECK_FALSE(kpt::gui::AppTestAccess::jobs(app).empty());
+}
+#endif
+
 TEST_CASE("sequence autoplay starts only after frame zero is accepted",
           "[gui][app][player]") {
   auto main_renderer = std::make_unique<FakeRenderer>();

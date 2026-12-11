@@ -23,13 +23,15 @@ constexpr std::string_view kSha256SourcePrefix = "sha256:";
 
 [[nodiscard]] bool isCanonicalPathPayload(std::string_view payload) {
   if (payload.empty() || payload.find('\\') != std::string_view::npos ||
-      payload.find("//") != std::string_view::npos ||
       !hasOnlyPrintableUtf8Scalars(payload)) {
     return false;
   }
 
+  const bool unc = payload.starts_with("//");
   std::size_t component_start = 0;
-  if (payload.front() == '/') {
+  if (unc) {
+    component_start = 2;
+  } else if (payload.front() == '/') {
     component_start = 1;
   } else if (payload.size() >= 3U &&
              ((payload[0] >= 'A' && payload[0] <= 'Z') ||
@@ -40,21 +42,24 @@ constexpr std::string_view kSha256SourcePrefix = "sha256:";
     return false;
   }
 
+  std::size_t components = 0;
   while (component_start < payload.size()) {
     const std::size_t component_end = payload.find('/', component_start);
     const std::string_view component =
         payload.substr(component_start, component_end == std::string_view::npos
                                             ? std::string_view::npos
                                             : component_end - component_start);
-    if (component.empty() || component == "." || component == "..") {
+    if (component.empty() || component == "." || component == ".." ||
+        (unc && components == 0 && component == "?")) {
       return false;
     }
+    ++components;
     if (component_end == std::string_view::npos) {
       break;
     }
     component_start = component_end + 1U;
   }
-  return true;
+  return !unc || components >= 2;
 }
 
 [[nodiscard]] bool decodeUtf8Scalar(std::string_view text, std::size_t &offset,
@@ -207,8 +212,31 @@ std::string pathSourceKey(const std::filesystem::path &path,
     absolute_path = base_directory / path;
   }
 
-  const auto normalized = absolute_path.lexically_normal().generic_string();
-  const std::string source_key = std::string{kPathSourcePrefix} + normalized;
+#ifdef _WIN32
+  // Win32 canonicalization can return an extended-length spelling of a path.
+  absolute_path.make_preferred();
+  const auto &native = absolute_path.native();
+  if (native.starts_with(L"\\\\?\\")) {
+    if (native.size() >= 8 && (native[4] == L'U' || native[4] == L'u') &&
+        (native[5] == L'N' || native[5] == L'n') &&
+        (native[6] == L'C' || native[6] == L'c') && native[7] == L'\\') {
+      absolute_path = L"\\\\" + native.substr(8);
+    } else {
+      absolute_path = native.substr(4);
+      if (!absolute_path.is_absolute() ||
+          absolute_path.root_name().native().size() != 2) {
+        throw std::invalid_argument("unsupported extended source path");
+      }
+    }
+  }
+  auto normalized = absolute_path.lexically_normal().u8string();
+  std::replace(normalized.begin(), normalized.end(), u8'\\', u8'/');
+#else
+  const auto normalized = absolute_path.lexically_normal().generic_u8string();
+#endif
+  std::string source_key{kPathSourcePrefix};
+  source_key.append(reinterpret_cast<const char *>(normalized.data()),
+                    normalized.size());
   if (!isCanonicalSourceKey(source_key)) {
     throw std::invalid_argument(
         "source path must normalize to a bounded absolute path");

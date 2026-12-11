@@ -12,6 +12,40 @@
 #include <string>
 #include <string_view>
 
+#ifdef _WIN32
+namespace IGFD {
+
+class TestFileManager {
+  class UncDirectories final : public IFileSystem {
+  public:
+    bool IsDirectoryCanBeOpened(const std::string &path) override {
+      return IsDirectory(path);
+    }
+    bool IsDirectoryExist(const std::string &path) override {
+      return IsDirectory(path);
+    }
+    bool IsDirectory(const std::string &path) override {
+      return path.starts_with(R"(\\server\share)") ||
+             path.starts_with(R"(\\?\UNC\server\share)");
+    }
+    bool IsFileExist(const std::string &) override { return false; }
+    bool CreateDirectoryIfNotExist(const std::string &) override { return false; }
+    Utils::PathStruct ParsePathFileName(const std::string &) override { return {}; }
+    std::vector<FileInfos> ScanDirectory(const std::string &) override { return {}; }
+    std::vector<PathDisplayedName> GetDevicesList() override { return {}; }
+    void GetFileDateAndSize(const std::string &, const FileType &, std::string &,
+                            size_t &) override {}
+  };
+
+public:
+  static void installUncDirectories(FileManager &manager) {
+    manager.m_FileSystemPtr = std::make_unique<UncDirectories>();
+  }
+};
+
+} // namespace IGFD
+#endif
+
 namespace {
 
 namespace fs = std::filesystem;
@@ -166,6 +200,31 @@ TEST_CASE("file dialog exposes existing quick access directories",
   }
   REQUIRE(has_current_directory);
 }
+
+#ifdef _WIN32
+TEST_CASE("UNC dialog selections keep the share root and UTF-8 names",
+          "[dialog][unc]") {
+  for (const std::string root : {R"(\\server\share)", R"(\\?\UNC\server\share)"}) {
+    const auto directory = root + R"(\captures\点云)";
+    const auto selected = kpt::gui::normalizeDialogPath("../帧.pcd", directory);
+    REQUIRE(selected);
+    CHECK(asUtf8(selected.value()) == root + R"(\captures\帧.pcd)");
+
+    IGFD::FileManager manager;
+    IGFD::TestFileManager::installUncDirectories(manager);
+    manager.SetCurrentDir(directory);
+    REQUIRE(manager.GetCurrentPath() == directory);
+    REQUIRE(manager.GetComposerSize() == 3);
+    REQUIRE(manager.SetPathOnParentDirectoryIfAny());
+    CHECK(manager.GetCurrentPath() == root + R"(\captures)");
+    manager.SetCurrentDir(manager.GetCurrentPath());
+    REQUIRE(manager.SetPathOnParentDirectoryIfAny());
+    manager.SetCurrentDir(manager.GetCurrentPath());
+    CHECK(manager.GetCurrentPath() == root);
+    CHECK_FALSE(manager.SetPathOnParentDirectoryIfAny());
+  }
+}
+#endif
 
 TEST_CASE("ImGuiFileDialog enumerates and returns UTF-8 paths",
           "[dialog][utf8]") {

@@ -36,6 +36,17 @@ struct PlayerSnapshotOptions {
   bool overwrite = true;
 };
 
+struct PlayerMp4Options {
+  std::string output_utf8;
+  RenderOpts render{.width = 1280,
+                    .height = 720,
+                    .fov = 60.0F,
+                    .projection = RenderProjection::Perspective,
+                    .views = {},
+                    .color_map = RenderColorMap::Viridis};
+  std::vector<CameraAngle> views;
+};
+
 struct PlayerCliOptions {
   bool help = false;
   int log_level = 2;
@@ -47,6 +58,7 @@ struct PlayerCliOptions {
   LegacyViewportStyle style;
   int fps = 10;
   std::optional<PlayerSnapshotOptions> snapshot;
+  std::optional<PlayerMp4Options> mp4;
 };
 
 template <typename T> struct CliParseResult {

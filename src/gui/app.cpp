@@ -2987,12 +2987,12 @@ void App::loadViewerFile(const std::string &path) {
   loadViewerFile(*native_path);
 }
 
-void App::loadViewerFile(const std::filesystem::path &native_path) {
+void App::loadViewerFile(const std::filesystem::path &native_path) try {
   const auto filename = displayPath(native_path.filename());
   const auto display_path = displayPath(native_path);
+  const auto source_key = sourceKeyForPath(native_path);
   const auto source_generation = beginNewSource();
   const auto layer_snapshot_revision = ++inspection_layer_snapshot_revision_;
-  const auto source_key = sourceKeyForPath(native_path);
   jobs_.submit(
       "Load " + filename, JobPriority::High,
       [this, native_path, display_path, source_key, source_generation,
@@ -3059,9 +3059,17 @@ void App::loadViewerFile(const std::filesystem::path &native_path) {
           throw;
         }
       });
+} catch (const std::exception &error) {
+  auto message =
+      "Failed to load " + displayPath(native_path) + ": " + error.what();
+  log(message);
+  if (launch_state_ == LaunchState::Pending) {
+    launch_error_ = std::move(message);
+    launch_state_ = LaunchState::Failed;
+  }
 }
 
-void App::loadInspectionLayerFile(const std::filesystem::path &native_path) {
+void App::loadInspectionLayerFile(const std::filesystem::path &native_path) try {
   const auto filename = displayPath(native_path.filename());
   const auto display_path = displayPath(native_path);
   const auto source_key = sourceKeyForPath(native_path);
@@ -3106,6 +3114,14 @@ void App::loadInspectionLayerFile(const std::filesystem::path &native_path) {
           throw;
         }
       });
+} catch (const std::exception &error) {
+  auto message =
+      "Failed to add layer " + displayPath(native_path) + ": " + error.what();
+  log(message);
+  if (launch_state_ == LaunchState::Pending) {
+    launch_error_ = std::move(message);
+    launch_state_ = LaunchState::Failed;
+  }
 }
 
 void App::loadInspectionShareFile(const std::filesystem::path &share_path) {
@@ -3147,9 +3163,10 @@ void App::loadInspectionShareFile(const std::filesystem::path &share_path) {
 #endif
 }
 
-void App::openSequence() {
+void App::openSequence() try {
   playback_.disarmAutoplay();
-  launch_state_ = LaunchState::None;
+  if (launch_state_ != LaunchState::Pending)
+    launch_state_ = LaunchState::None;
   launch_error_.reset();
   workflow::SequenceOptions options;
   const auto input_dir =
@@ -3178,6 +3195,13 @@ void App::openSequence() {
   }
 
   openSequence(std::move(options));
+} catch (const std::exception &error) {
+  auto message = std::string{"Failed to open sequence: "} + error.what();
+  log(message);
+  if (launch_state_ == LaunchState::Pending) {
+    launch_error_ = std::move(message);
+    launch_state_ = LaunchState::Failed;
+  }
 }
 
 void App::openSequence(workflow::SequenceOptions options) {
@@ -3192,7 +3216,7 @@ void App::openSequence(std::shared_ptr<workflow::SequenceSource> sequence) {
 }
 
 void App::queueSequence(
-    std::function<std::shared_ptr<workflow::SequenceSource>()> create) {
+    std::function<std::shared_ptr<workflow::SequenceSource>()> create) try {
   const auto sequence_generation = beginNewSource();
   const auto trajectory_generation = trajectory_viewport_.beginRequest();
   jobs_.submit(
@@ -3278,6 +3302,13 @@ void App::queueSequence(
           throw;
         }
       });
+} catch (const std::exception &error) {
+  auto message = std::string{"Failed to open sequence: "} + error.what();
+  log(message);
+  if (launch_state_ == LaunchState::Pending) {
+    launch_error_ = std::move(message);
+    launch_state_ = LaunchState::Failed;
+  }
 }
 
 std::uint64_t App::beginNewSource() {

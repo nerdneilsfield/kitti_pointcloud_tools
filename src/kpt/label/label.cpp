@@ -1,5 +1,6 @@
 #include "kpt/label/label.hpp"
 #include "kpt/cancellation.hpp"
+#include "platform/detail/input_status.hpp"
 #include "platform/utf8_path.hpp"
 #include <fstream>
 #include <spdlog/spdlog.h>
@@ -19,7 +20,7 @@ std::vector<int> loadLabel(const std::filesystem::path &p,
   if (stop.stop_requested())
     throw OperationCancelled();
   std::error_code error;
-  const auto status = std::filesystem::symlink_status(p, error);
+  const auto status = platform::detail::inputStatus(p, error);
   if (error || std::filesystem::is_symlink(status) ||
       !std::filesystem::is_regular_file(status))
     throw std::runtime_error("label path is not a regular file");

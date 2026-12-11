@@ -31,6 +31,19 @@ std::optional<fs::path> homeDirectory() {
   return std::nullopt;
 }
 
+bool isBrowsableDirectory(const fs::path &path) {
+  std::error_code error;
+  if (fs::is_directory(path, error))
+    return true;
+#ifdef _WIN32
+  if (error && path.native().starts_with(L"\\\\")) {
+    const fs::directory_iterator entries(path, error);
+    return !error;
+  }
+#endif
+  return false;
+}
+
 fs::path absoluteNormalized(fs::path path, const fs::path &base = {}) {
   std::error_code error;
   if (path.is_relative()) {
@@ -41,12 +54,26 @@ fs::path absoluteNormalized(fs::path path, const fs::path &base = {}) {
       anchor = fs::absolute(anchor, error);
     if (error)
       return path.lexically_normal();
-    path = anchor / path;
+    path = path.empty() ? std::move(anchor) : anchor / path;
   }
 
+#ifdef _WIN32
+  // Resolve Win32 roots without opening the share or following symlinks.
+  auto absolute = fs::absolute(path, error);
+  if (!error)
+    path = std::move(absolute);
+  path = path.lexically_normal().make_preferred();
+  const auto &native = path.native();
+  const bool extended_drive_root = native.size() == 7 &&
+      native.starts_with(L"\\\\?\\") && native[5] == L':';
+  if (path.has_relative_path() && !path.has_filename() && !extended_drive_root)
+    path = path.parent_path();
+  return path;
+#else
   path = path.lexically_normal();
   const auto canonical = fs::weakly_canonical(path, error);
-  return error ? path.lexically_normal() : canonical;
+  return error ? path : canonical;
+#endif
 }
 
 } // namespace
@@ -55,15 +82,13 @@ std::vector<DialogQuickAccess> dialogQuickAccessPaths() {
   std::vector<DialogQuickAccess> result;
   std::unordered_set<std::string> seen;
   const auto add = [&](std::string label_key, const fs::path &path) {
-    std::error_code error;
     if (path.empty())
       return;
     const auto normalized = absoluteNormalized(path);
-    error.clear();
-    if (!fs::is_directory(normalized, error))
+    if (!isBrowsableDirectory(normalized))
       return;
-    const auto key = normalized.lexically_normal().string();
-    if (seen.insert(key).second)
+    const auto key = platform::pathToUtf8(normalized);
+    if (key && seen.insert(key.value()).second)
       result.push_back({std::move(label_key), normalized});
   };
 
@@ -90,16 +115,14 @@ dialogInitialDirectory(std::string_view current, bool directory) {
   }
   candidate = absoluteNormalized(std::move(candidate));
 
-  std::error_code error;
-  while (!candidate.empty() && !fs::is_directory(candidate, error)) {
-    error.clear();
+  while (!candidate.empty()) {
+    if (isBrowsableDirectory(candidate))
+      return candidate;
     const auto parent = candidate.parent_path();
     if (parent == candidate)
       break;
     candidate = parent;
   }
-  if (!candidate.empty() && fs::is_directory(candidate, error))
-    return candidate;
   return absoluteNormalized({});
 }
 

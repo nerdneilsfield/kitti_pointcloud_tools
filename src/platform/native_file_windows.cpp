@@ -17,6 +17,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -27,6 +28,67 @@ PlatformError replaceError(const char *message) {
   return {PlatformErrorCode::NativeFileIoFailed,
           message,
           {static_cast<int>(GetLastError()), std::system_category()}};
+}
+
+bool isRemotePath(const std::filesystem::path &path) {
+  std::error_code error;
+  auto absolute = std::filesystem::absolute(path, error);
+  if (error)
+    return false;
+  absolute.make_preferred();
+  std::wstring_view name = absolute.native();
+  if (name.starts_with(L"\\\\?\\")) {
+    name.remove_prefix(4);
+    if (name.size() >= 4 && _wcsnicmp(name.data(), L"UNC\\", 4) == 0)
+      return true;
+  } else if (name.starts_with(L"\\\\")) {
+    return !name.starts_with(L"\\\\.\\");
+  }
+  const auto root = std::filesystem::path(name).root_path();
+  return !root.empty() && GetDriveTypeW(root.c_str()) == DRIVE_REMOTE;
+}
+
+PlatformResult<NativeFileCommit>
+movePath(const std::filesystem::path &source,
+         const std::filesystem::path &destination, bool overwrite) {
+  const DWORD flags = MOVEFILE_WRITE_THROUGH |
+                      (overwrite ? MOVEFILE_REPLACE_EXISTING : 0);
+  if (MoveFileExW(source.c_str(), destination.c_str(), flags) != FALSE)
+    return NativeFileCommit{};
+  const DWORD error = GetLastError();
+  if (!overwrite && (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS))
+    return NativeFileCommit{false, false, {}};
+  SetLastError(error);
+  return replaceError("cannot atomically move file");
+}
+
+PlatformResult<void> verifyOpenPath(HANDLE file, const std::filesystem::path &path) {
+  BY_HANDLE_FILE_INFORMATION opened{};
+  if (GetFileInformationByHandle(file, &opened) == FALSE)
+    return replaceError("cannot identify temporary output handle");
+  const HANDLE named = CreateFileW(
+      path.c_str(), FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (named == INVALID_HANDLE_VALUE)
+    return replaceError("cannot inspect named output");
+  BY_HANDLE_FILE_INFORMATION entry{};
+  const bool queried = GetFileInformationByHandle(named, &entry) != FALSE;
+  const DWORD error = queried ? ERROR_SUCCESS : GetLastError();
+  CloseHandle(named);
+  if (!queried) {
+    SetLastError(error);
+    return replaceError("cannot identify named output");
+  }
+  if ((entry.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
+      (opened.nFileIndexHigh == 0 && opened.nFileIndexLow == 0) ||
+      opened.dwVolumeSerialNumber != entry.dwVolumeSerialNumber ||
+      opened.nFileIndexHigh != entry.nFileIndexHigh ||
+      opened.nFileIndexLow != entry.nFileIndexLow) {
+    SetLastError(ERROR_INVALID_DATA);
+    return replaceError("named output does not match temporary output handle");
+  }
+  return {};
 }
 
 void discardOpenFile(HANDLE file) {
@@ -83,46 +145,31 @@ replaceFileAtomically(const std::filesystem::path &source,
     return NativeFileCommit{};
   }
   const DWORD error = GetLastError();
-  if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) {
-    SetLastError(error);
-    return replaceError("cannot replace file");
+  if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ||
+      error == ERROR_NOT_SUPPORTED || error == ERROR_INVALID_FUNCTION ||
+      (error == ERROR_ACCESS_DENIED && isRemotePath(destination))) {
+    return movePath(source, destination, true);
   }
-  if (MoveFileExW(source.c_str(), destination.c_str(),
-                  MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ==
-      FALSE) {
-    return replaceError("cannot move file");
-  }
-  return NativeFileCommit{};
+  SetLastError(error);
+  return replaceError("cannot replace file");
 }
 
 PlatformResult<NativeFileCommit>
 moveFileAtomicallyIfAbsent(const std::filesystem::path &source,
                            const std::filesystem::path &destination) {
-  if (MoveFileExW(source.c_str(), destination.c_str(),
-                  MOVEFILE_WRITE_THROUGH) != FALSE) {
-    return NativeFileCommit{};
-  }
-  const DWORD error = GetLastError();
-  if (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS)
-    return NativeFileCommit{false, false, {}};
-  SetLastError(error);
-  return replaceError("cannot atomically publish file");
+  return movePath(source, destination, false);
 }
 
 namespace {
 
 class WindowsOutputFile final : public NativeOutputFile {
 public:
-  WindowsOutputFile(HANDLE file, std::filesystem::path path)
-      : file_(file), path_(std::move(path)) {}
+  WindowsOutputFile(HANDLE file, std::filesystem::path path, bool remote)
+      : file_(file), path_(std::move(path)), remote_(remote) {}
   ~WindowsOutputFile() override {
-    if (file_ != INVALID_HANDLE_VALUE) {
-      if (!published_)
-        discardOpenFile(file_);
-      static_cast<void>(CloseHandle(file_));
-    } else if (!published_) {
-      static_cast<void>(DeleteFileW(path_.c_str()));
-    }
+    if (!commit_)
+      discardOpenFile(file_);
+    CloseHandle(file_);
   }
 
   PlatformResult<void> write(std::span<const std::uint8_t> bytes) override {
@@ -166,32 +213,45 @@ public:
     auto finished = finish();
     if (!finished)
       return finished.error();
-    if (published_)
-      return NativeFileCommit{true, true, {}};
-    // Rename the still-open handle. This binds publication to the exact file
-    // created with CREATE_NEW and removes the close-then-rename path race.
-    auto commit = renameOpenFile(file_, destination, overwrite);
-    if (commit && commit.value().published) {
-      published_ = true;
-      path_ = destination;
+    if (commit_)
+      return *commit_;
+    auto result = renameOpenFile(file_, destination, overwrite);
+    if (!result && remote_ &&
+        (result.error().system_error.value() == ERROR_NOT_SUPPORTED ||
+         result.error().system_error.value() == ERROR_INVALID_FUNCTION)) {
+      // SMB servers without handle rename may implement pathname rename.
+      if (auto verified = verifyOpenPath(file_, path_); !verified)
+        return verified.error();
+      result = movePath(path_, destination, overwrite);
+      if (result && result.value().published) {
+        commit_ = std::move(result).value();
+        if (auto verified = verifyOpenPath(file_, destination); !verified)
+          commit_->post_commit_warnings.push_back(std::move(verified).error());
+        return *commit_;
+      }
     }
-    return commit;
+    if (result && result.value().published)
+      commit_ = result.value();
+    return result;
   }
 
 private:
-  HANDLE file_ = INVALID_HANDLE_VALUE;
+  HANDLE file_;
   std::filesystem::path path_;
+  bool remote_;
   bool finished_ = false;
-  bool published_ = false;
+  std::optional<NativeFileCommit> commit_;
 };
 
 } // namespace
 
 PlatformResult<std::unique_ptr<NativeOutputFile>>
 openNativeOutputExclusively(const std::filesystem::path &path) {
-  const HANDLE file =
-      CreateFileW(path.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
-                  FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, nullptr);
+  const bool remote = isRemotePath(path);
+  const HANDLE file = CreateFileW(
+      path.c_str(), GENERIC_WRITE | DELETE, remote ? FILE_SHARE_DELETE : 0,
+      nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
+      nullptr);
   if (file == INVALID_HANDLE_VALUE) {
     const DWORD error = GetLastError();
     if (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS)
@@ -201,7 +261,7 @@ openNativeOutputExclusively(const std::filesystem::path &path) {
   }
   try {
     return std::unique_ptr<NativeOutputFile>(
-        std::make_unique<WindowsOutputFile>(file, path));
+        std::make_unique<WindowsOutputFile>(file, path, remote));
   } catch (...) {
     discardOpenFile(file);
     static_cast<void>(CloseHandle(file));

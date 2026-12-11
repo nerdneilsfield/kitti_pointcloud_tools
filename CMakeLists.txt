@@ -321,6 +321,10 @@ if(KPT_BUILD_RENDER OR KPT_BUILD_GUI)
     src/kpt/render/detail/stb_png.cpp
     src/kpt/render/detail/stb_jpg.cpp
   )
+  target_compile_features(kpt_render_core PUBLIC cxx_std_20)
+  if(NOT EMSCRIPTEN)
+    target_sources(kpt_render_core PRIVATE src/kpt/render/detail/ffmpeg.cpp)
+  endif()
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     set_source_files_properties(src/kpt/render/detail/stb_png.cpp
       src/kpt/render/detail/stb_jpg.cpp
@@ -338,9 +342,10 @@ if(KPT_BUILD_RENDER OR KPT_BUILD_GUI)
 
   add_library(kpt_legacy_gui_options STATIC
     src/cli/legacy_gui_options.cpp)
+  target_compile_features(kpt_legacy_gui_options PUBLIC cxx_std_20)
   target_include_directories(kpt_legacy_gui_options PUBLIC src)
   target_link_libraries(kpt_legacy_gui_options
-    PRIVATE project_options project_warnings)
+    PRIVATE kpt_render_core project_options project_warnings)
 
   add_library(kpt_legacy_player_snapshot STATIC
     src/cli/legacy_player_snapshot.cpp)
@@ -498,6 +503,7 @@ if(KPT_BUILD_GUI OR KPT_BUILD_TESTS)
       src/gui/viewport/gif_encoder.cpp
       src/gui/viewport/avi_mjpeg_encoder.cpp
       src/gui/viewport/ffmpeg_transcode.cpp)
+    target_compile_features(kpt_viewport_recording PUBLIC cxx_std_20)
     target_include_directories(kpt_viewport_recording PUBLIC src)
     target_include_directories(kpt_viewport_recording SYSTEM PRIVATE
       ${CMAKE_CURRENT_SOURCE_DIR}/third_party/gif-h-05dd656)
@@ -793,10 +799,11 @@ if(KPT_BUILD_GUI)
 endif()
 
 if((KPT_BUILD_RENDER OR KPT_BUILD_GUI) AND NOT EMSCRIPTEN)
-  add_executable(kpt_player src/cli/pc_player.cc)
+  add_executable(kpt_player src/cli/pc_player.cc src/cli/legacy_player_mp4.cpp)
+  target_compile_features(kpt_player PRIVATE cxx_std_20)
   kpt_enable_windows_utf8_manifest(kpt_player)
   target_link_libraries(kpt_player PRIVATE
-    kpt_legacy_gui_options kpt_legacy_player_snapshot kpt_common
+    kpt_legacy_gui_options kpt_legacy_player_snapshot kpt_render_core kpt_common
     project_options project_warnings)
   target_compile_definitions(kpt_player PRIVATE
     KPT_HAS_GUI=$<BOOL:${KPT_BUILD_GUI}>)
@@ -807,7 +814,7 @@ if((KPT_BUILD_RENDER OR KPT_BUILD_GUI) AND NOT EMSCRIPTEN)
       kpt_copy_metal_library(kpt_player)
     endif()
   else()
-    # Keep snapshot-only player genuinely display-free. Traverse target
+    # Keep the headless player display-free. Traverse target
     # dependencies so an intermediate helper cannot conceal a display library.
     set(snapshot_link_queue kpt_player)
     set(snapshot_link_visited)
@@ -975,6 +982,7 @@ if(KPT_BUILD_TESTS)
                  tests/workflow_test.cpp tests/utf8_path_test.cpp
                  tests/web_catalog_test.cpp tests/android_bridge_test.cpp
                  src/gui/web/catalog.cpp)
+  target_compile_features(kpt_tests PRIVATE cxx_std_20)
   kpt_enable_windows_utf8_manifest(kpt_tests)
   if(TARGET kpt_platform)
     target_sources(kpt_tests PRIVATE tests/platform_services_test.cpp)
@@ -1193,6 +1201,7 @@ if(KPT_BUILD_TESTS)
       tests/test_main.cpp
       tests/legacy_gui_options_test.cpp
       tests/legacy_player_snapshot_test.cpp)
+    target_compile_features(legacy_gui_cli_tests PRIVATE cxx_std_20)
     kpt_enable_windows_utf8_manifest(legacy_gui_cli_tests)
     target_link_libraries(legacy_gui_cli_tests PRIVATE
       kpt_legacy_gui_options kpt_legacy_player_snapshot Catch2

@@ -14,6 +14,12 @@ namespace {
 using kpt::gui::RoiBox;
 using kpt::gui::Scene;
 
+#ifdef _WIN32
+constexpr std::string_view kNativeRoot = "C:/";
+#else
+constexpr std::string_view kNativeRoot = "/";
+#endif
+
 Eigen::Vector3d point(double x, double y, double z) { return {x, y, z}; }
 
 TEST_CASE("new scene layers default to Viridis without overriding custom styles") {
@@ -45,14 +51,14 @@ TEST_CASE("scene allocates monotonic runtime IDs for stable source keys") {
 }
 
 TEST_CASE("path source keys resolve relative paths against an explicit base") {
-  const std::filesystem::path base{"/review/session"};
+  const std::string root{kNativeRoot};
+  const std::filesystem::path base{root + "review/session"};
   const auto relative = kpt::gui::pathSourceKey("captures/../scan.kpt", base);
   const auto absolute =
-      kpt::gui::pathSourceKey("/review/session/scan.kpt", "/ignored/base");
-  const auto dotted_absolute =
-      kpt::gui::pathSourceKey("/review/session/./scan.kpt", {});
+      kpt::gui::pathSourceKey(base / "scan.kpt", root + "ignored/base");
+  const auto dotted_absolute = kpt::gui::pathSourceKey(base / "./scan.kpt", {});
 
-  REQUIRE(relative == "path:/review/session/scan.kpt");
+  REQUIRE(relative == "path:" + root + "review/session/scan.kpt");
   REQUIRE(relative == absolute);
   REQUIRE(relative == dotted_absolute);
   REQUIRE(kpt::gui::isCanonicalSourceKey(relative));
@@ -73,6 +79,36 @@ TEST_CASE("path source keys resolve relative paths against an explicit base") {
                     std::invalid_argument);
   REQUIRE_THROWS_AS(kpt::gui::pathSourceKey({}, base), std::invalid_argument);
 }
+
+TEST_CASE("UNC source keys require a server and share and normalized components",
+          "[unc]") {
+  using kpt::gui::isCanonicalSourceKey;
+  CHECK(isCanonicalSourceKey("path://server/share"));
+  CHECK(isCanonicalSourceKey("path://server/share/"));
+  CHECK(isCanonicalSourceKey("path://server/share/点云/scan.pcd"));
+  for (const auto *malformed : {
+           "path://", "path://server", "path://server/", "path:///server/share",
+           "path://server//share", "path://server/share//scan.pcd",
+           "path://server/share/./scan.pcd", "path://server/share/../scan.pcd",
+           "path://server/share\\scan.pcd", "path://server/share/\nscan.pcd",
+           "path://server/share/\177scan.pcd", "path://server/share/\xc2\x85/scan.pcd",
+           "path://?/UNC/server/share/scan.pcd", "path://./C:/scan.pcd"}) {
+    CAPTURE(malformed);
+    CHECK_FALSE(isCanonicalSourceKey(malformed));
+  }
+}
+
+#ifdef _WIN32
+TEST_CASE("Windows UNC paths generate the same key with an extended prefix",
+          "[unc]") {
+  const std::filesystem::path unc{u8R"(\\server\share\点云\scan.pcd)"};
+  const std::filesystem::path extended{u8R"(\\?\UNC\server\share\点云\scan.pcd)"};
+  CHECK(kpt::gui::pathSourceKey(unc, {}) == "path://server/share/点云/scan.pcd");
+  CHECK(kpt::gui::pathSourceKey(extended, {}) == kpt::gui::pathSourceKey(unc, {}));
+  CHECK(kpt::gui::pathSourceKey(LR"(\\?\Z:\dir\scan.pcd)", {}) ==
+        "path:Z:/dir/scan.pcd");
+}
+#endif
 
 TEST_CASE("scene canonicalizes legacy opaque keys and rejects path aliases") {
   Scene scene;
@@ -115,7 +151,8 @@ TEST_CASE("scene canonicalizes legacy opaque keys and rejects path aliases") {
   REQUIRE(kpt::gui::isCanonicalSourceKey("path:C:/review/scan.xyz"));
   REQUIRE_FALSE(kpt::gui::isCanonicalSourceKey("path:C:\\review\\scan.xyz"));
 
-  const auto path = kpt::gui::pathSourceKey("scan.kpt", "/review/session");
+  const auto path = kpt::gui::pathSourceKey(
+      "scan.kpt", std::string{kNativeRoot} + "review/session");
   static_cast<void>(scene.addLayer(path));
   REQUIRE_THROWS_AS(scene.addLayer("path:/review/session/./scan.kpt"),
                     std::invalid_argument);
@@ -151,8 +188,10 @@ TEST_CASE("source keys use a bounded UTF-8 byte length") {
   REQUIRE_FALSE(kpt::gui::isCanonicalSourceKey(astral_key + "a"));
 
   const std::string path_payload =
-      "/" +
-      std::string(kpt::gui::kMaxSourceKeyBytes - path_prefix.size() - 1U, 'p');
+      std::string{kNativeRoot} +
+      std::string(kpt::gui::kMaxSourceKeyBytes - path_prefix.size() -
+                      kNativeRoot.size(),
+                  'p');
   REQUIRE(kpt::gui::pathSourceKey(path_payload, {}) ==
           std::string{path_prefix} + path_payload);
   REQUIRE_THROWS_AS(kpt::gui::pathSourceKey(path_payload + "p", {}),

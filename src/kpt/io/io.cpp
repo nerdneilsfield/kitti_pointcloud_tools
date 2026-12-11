@@ -8,6 +8,7 @@
 #include "kpt/io/pts_codec.hpp"
 #include "kpt/io/obj_codec.hpp"
 #include "kpt/io/npy_codec.hpp"
+#include "platform/detail/input_status.hpp"
 #include "platform/native_file.hpp"
 #include "platform/utf8_path.hpp"
 
@@ -595,7 +596,7 @@ PointCloudIRGBPtr load(const std::filesystem::path &path,
   if (stop.stop_requested())
     throw OperationCancelled();
   std::error_code status_error;
-  const auto status = std::filesystem::symlink_status(path, status_error);
+  const auto status = platform::detail::inputStatus(path, status_error);
   if (status_error) {
     throw std::runtime_error("cannot inspect input " + displayPath(path) +
                              ": " + status_error.message());

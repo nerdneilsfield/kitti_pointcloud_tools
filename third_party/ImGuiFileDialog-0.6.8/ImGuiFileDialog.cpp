@@ -436,6 +436,29 @@ public:
 };
 
 #ifndef CUSTOM_FILESYSTEM_INCLUDE
+#ifdef _IGFD_WIN_
+static std::vector<IGFD::PathDisplayedName> getWindowsDevices() {
+    std::vector<IGFD::PathDisplayedName> devices;
+    const DWORD size = GetLogicalDriveStringsW(0, nullptr);
+    if (size == 0) return devices;
+    std::wstring roots(size, L'\0');
+    const DWORD length = GetLogicalDriveStringsW(size, roots.data());
+    if (length == 0 || length >= size) return devices;
+    for (size_t offset = 0; offset < length;) {
+        std::wstring root(roots.data() + offset);
+        offset += root.size() + 1;
+        wchar_t label[MAX_PATH + 1]{};
+        if (GetDriveTypeW(root.c_str()) != DRIVE_REMOTE &&
+            !GetVolumeInformationW(root.c_str(), label, MAX_PATH + 1, nullptr, nullptr, nullptr, nullptr, 0)) {
+            label[0] = L'\0';
+        }
+        if (!root.empty() && root.back() == L'\\') root.pop_back();
+        devices.emplace_back(IGFD::Utils::UTF8Encode(root), IGFD::Utils::UTF8Encode(label));
+    }
+    return devices;
+}
+#endif
+
 #ifdef USE_STD_FILESYSTEM
 
 static std::filesystem::path stringToPath(const std::string& str) {
@@ -457,35 +480,21 @@ static std::string pathToString(const std::filesystem::path& path) {
 class FileSystemStd : public IGFD::IFileSystem {
 public:
     bool IsDirectoryCanBeOpened(const std::string& vName) override {
-        bool bExists = false;
-        if (!vName.empty()) {
-            namespace fs  = std::filesystem;
-            auto pathName = stringToPath(vName);
-            try {
-                // interesting, in the case of a protected dir or for any reason the dir cant be opened
-                // this func will work but will say nothing more . not like the dirent version
-                bExists = fs::is_directory(pathName);
-                // test if can be opened, this function can thrown an exception if there is an issue with this dir
-                // here, the dir_iter is need else not exception is thrown..
-                const auto dir_iter = fs::directory_iterator(pathName);
-                (void)dir_iter;  // for avoid unused warnings
-            } catch (const std::exception& /*ex*/) {
-                // fail so this dir cant be opened
-                bExists = false;
-            }
-        }
-        return bExists;  // this is not a directory!
+        if (vName.empty()) return false;
+        std::error_code error;
+        const std::filesystem::directory_iterator entries(stringToPath(vName), error);
+        return !error;
     }
     bool IsDirectoryExist(const std::string& vName) override {
         if (!vName.empty()) {
-            namespace fs = std::filesystem;
-            return fs::is_directory(stringToPath(vName));
+            return IsDirectory(vName);
         }
         return false;  // this is not a directory!
     }
     bool IsFileExist(const std::string& vName) override {
         namespace fs = std::filesystem;
-        return fs::is_regular_file(stringToPath(vName));
+        std::error_code error;
+        return fs::is_regular_file(stringToPath(vName), error);
     }
     bool CreateDirectoryIfNotExist(const std::string& vName) override {
         if (vName.empty()) return false;
@@ -506,31 +515,11 @@ public:
     }
 
     std::vector<IGFD::PathDisplayedName> GetDevicesList() override {
-        std::vector<IGFD::PathDisplayedName> res;
 #ifdef _IGFD_WIN_
-        const DWORD mydevices = 2048;
-        char lpBuffer[2048];
-#define mini(a, b) (((a) < (b)) ? (a) : (b))
-        const DWORD countChars = mini(GetLogicalDriveStringsA(mydevices, lpBuffer), 2047);
-#undef mini
-        if (countChars > 0U && countChars < 2049U) {
-            std::string var = std::string(lpBuffer, (size_t)countChars);
-            IGFD::Utils::ReplaceString(var, "\\", "");
-            auto arr = IGFD::Utils::SplitStringToVector(var, '\0', false);
-            wchar_t szVolumeName[2048];
-            IGFD::PathDisplayedName path_name;
-            for (auto& a : arr) {
-                path_name.first = a;
-                path_name.second.clear();
-                std::wstring wpath = IGFD::Utils::UTF8Decode(a);
-                if (GetVolumeInformationW(wpath.c_str(), szVolumeName, 2048, nullptr, nullptr, nullptr, nullptr, 0)) {
-                    path_name.second = IGFD::Utils::UTF8Encode(szVolumeName);
-                    res.push_back(path_name);
-                }
-            }
-        }
-#endif  // _IGFD_WIN_
-        return res;
+        return getWindowsDevices();
+#else
+        return {};
+#endif
     }
 
     IGFD::Utils::PathStruct ParsePathFileName(const std::string& vPathFileName) override {
@@ -539,11 +528,11 @@ public:
         IGFD::Utils::PathStruct res;
         if (vPathFileName.empty()) return res;
         auto fsPath = stringToPath(vPathFileName);
-        if (fs::is_directory(fsPath)) {
+        if (IsDirectory(vPathFileName)) {
             res.name = "";
             res.path = pathToString(fsPath);
             res.isOk = true;
-        } else if (fs::is_regular_file(fsPath)) {
+        } else if (IsFileExist(vPathFileName)) {
             res.name = pathToString(fsPath.filename());
             res.path = pathToString(fsPath.parent_path());
             res.isOk = true;
@@ -557,7 +546,7 @@ public:
             namespace fs          = std::filesystem;
             auto fspath           = stringToPath(vPath);
             const auto dir_iter   = fs::directory_iterator(fspath);
-            IGFD::FileType fstype = IGFD::FileType(IGFD::FileType::ContentType::Directory, fs::is_symlink(fs::status(fspath)));
+            IGFD::FileType fstype(IGFD::FileType::ContentType::Directory, false);
             {
                 IGFD::FileInfos file_two_dot;
                 file_two_dot.filePath    = vPath;
@@ -599,11 +588,21 @@ public:
     }
     bool IsDirectory(const std::string& vFilePathName) override {
         namespace fs = std::filesystem;
-        return fs::is_directory(stringToPath(vFilePathName));
+        const auto path = stringToPath(vFilePathName);
+        std::error_code error;
+        if (fs::is_directory(path, error)) return true;
+#ifdef _IGFD_WIN_
+        if (error) {
+            // A share root may allow enumeration even when its attributes cannot be read.
+            const fs::directory_iterator entries(path, error);
+            return !error;
+        }
+#endif
+        return false;
     }
     void GetFileDateAndSize(const std::string& vFilePathName, const IGFD::FileType& vFileType, std::string& voDate, size_t& voSize) override {
         namespace fs = std::filesystem;
-        fs::path fpath(vFilePathName);
+        const auto fpath = stringToPath(vFilePathName);
         try {
             // date
             size_t len{};
@@ -700,31 +699,11 @@ public:
     }
 
     std::vector<IGFD::PathDisplayedName> GetDevicesList() override {
-        std::vector<IGFD::PathDisplayedName> res;
 #ifdef _IGFD_WIN_
-        const DWORD mydevices = 2048;
-        char lpBuffer[2048];
-#define mini(a, b) (((a) < (b)) ? (a) : (b))
-        const DWORD countChars = mini(GetLogicalDriveStringsA(mydevices, lpBuffer), 2047);
-#undef mini
-        if (countChars > 0U && countChars < 2049U) {
-            std::string var = std::string(lpBuffer, (size_t)countChars);
-            IGFD::Utils::ReplaceString(var, "\\", "");
-            auto arr = IGFD::Utils::SplitStringToVector(var, '\0', false);
-            wchar_t szVolumeName[2048];
-            IGFD::PathDisplayedName path_name;
-            for (auto& a : arr) {
-                path_name.first = a;
-                path_name.second.clear();
-                std::wstring wpath = IGFD::Utils::UTF8Decode(a);
-                if (GetVolumeInformationW(wpath.c_str(), szVolumeName, 2048, nullptr, nullptr, nullptr, nullptr, 0)) {
-                    path_name.second = IGFD::Utils::UTF8Encode(szVolumeName);
-                    res.push_back(path_name);
-                }
-            }
-        }
-#endif  // _IGFD_WIN_
-        return res;
+        return getWindowsDevices();
+#else
+        return {};
+#endif
     }
 
     IGFD::Utils::PathStruct ParsePathFileName(const std::string& vPathFileName) override {
@@ -2099,6 +2078,7 @@ void IGFD::FileManager::ScanDir(const FileDialogInternal& vFileDialogInternal, c
 
     if (m_CurrentPathDecomposition.empty()) {
         SetCurrentDir(path);
+        path = m_CurrentPath;
     }
 
     if (!m_CurrentPathDecomposition.empty()) {
@@ -2334,15 +2314,15 @@ void IGFD::FileManager::SetCurrentDir(const std::string& vPath) {
     }
     if (dir_opened) {
 #ifdef _IGFD_WIN_
-        DWORD numchar      = 0;
-        std::wstring wpath = IGFD::Utils::UTF8Decode(path);
-        numchar            = GetFullPathNameW(wpath.c_str(), 0, nullptr, nullptr);
-        std::wstring fpath(numchar, 0);
-        GetFullPathNameW(wpath.c_str(), numchar, (wchar_t*)fpath.data(), nullptr);
+        const std::wstring wpath = IGFD::Utils::UTF8Decode(path);
+        const DWORD capacity = GetFullPathNameW(wpath.c_str(), 0, nullptr, nullptr);
+        if (capacity == 0) return;
+        std::wstring fpath(capacity, L'\0');
+        const DWORD length = GetFullPathNameW(wpath.c_str(), capacity, fpath.data(), nullptr);
+        if (length == 0 || length >= capacity) return;
+        fpath.resize(length);
         std::string real_path = IGFD::Utils::UTF8Encode(fpath);
-        while (real_path.back() == '\0') {  // for fix issue we can have with std::string concatenation.. if there is a \0 at end
-            real_path = real_path.substr(0, real_path.size() - 1U);
-        }
+        IGFD::Utils::ReplaceString(real_path, "/", "\\");
         if (!real_path.empty())
 #elif defined(_IGFD_UNIX_)  // _IGFD_UNIX_ is _IGFD_WIN_ or APPLE
         char real_path[PATH_MAX];
@@ -2355,15 +2335,24 @@ void IGFD::FileManager::SetCurrentDir(const std::string& vPath) {
                 m_CurrentPath = m_CurrentPath.substr(0, m_CurrentPath.size() - 1);
             }
             IGFD::Utils::SetBuffer(inputPathBuffer, MAX_PATH_BUFFER_SIZE, m_CurrentPath);
-            m_CurrentPathDecomposition = IGFD::Utils::SplitStringToVector(m_CurrentPath, PATH_SEP, false);
-#ifdef _IGFD_UNIX_  // _IGFD_UNIX_ is _IGFD_WIN_ or APPLE
-            m_CurrentPathDecomposition.insert(m_CurrentPathDecomposition.begin(), IGFD::Utils::GetPathSeparator());
-#endif  // _IGFD_UNIX_
-            if (!m_CurrentPathDecomposition.empty()) {
 #ifdef _IGFD_WIN_
-                fsRoot = m_CurrentPathDecomposition[0];
-#endif  // _IGFD_WIN_
+            // Keep the whole UNC share as one breadcrumb and stop parent navigation there.
+            const bool namespaced = m_CurrentPath.compare(0, 4, "\\\\?\\") == 0;
+            const bool unc = m_CurrentPath.compare(0, 2, "\\\\") == 0;
+            const bool extended_unc = namespaced && _strnicmp(m_CurrentPath.c_str() + 4, "UNC\\", 4) == 0;
+            size_t root_end = m_CurrentPath.find(PATH_SEP, namespaced ? (extended_unc ? 8 : 4) : (unc ? 2 : 0));
+            if (root_end != std::string::npos && (extended_unc || (unc && !namespaced))) {
+                root_end = m_CurrentPath.find(PATH_SEP, root_end + 1);
             }
+            fsRoot = m_CurrentPath.substr(0, root_end);
+            m_CurrentPathDecomposition = root_end == std::string::npos
+                ? std::vector<std::string>{}
+                : IGFD::Utils::SplitStringToVector(m_CurrentPath.substr(root_end + 1), PATH_SEP, false);
+            m_CurrentPathDecomposition.insert(m_CurrentPathDecomposition.begin(), fsRoot);
+#else
+            m_CurrentPathDecomposition = IGFD::Utils::SplitStringToVector(m_CurrentPath, PATH_SEP, false);
+            m_CurrentPathDecomposition.insert(m_CurrentPathDecomposition.begin(), IGFD::Utils::GetPathSeparator());
+#endif
         }
     }
 }
@@ -2396,7 +2385,7 @@ std::string IGFD::FileManager::ComposeNewPath(std::vector<std::string>::iterator
 #ifdef _IGFD_UNIX_  // _IGFD_UNIX_ is _IGFD_WIN_ or APPLE
             if (res[0] != PATH_SEP) res = PATH_SEP + res;
 #else
-            if (res.back() != PATH_SEP) res.push_back(PATH_SEP);
+            if (res == fsRoot) res.push_back(PATH_SEP);
 #endif  // defined(_IGFD_UNIX_)
             break;
         }
@@ -2706,15 +2695,17 @@ void IGFD::FileManager::m_SetCurrentPath(std::vector<std::string>::iterator vPat
 }
 
 std::string IGFD::FileManager::GetResultingPath() {
-    if (dLGDirectoryMode && m_SelectedFileNames.size() == 1) {  // if directory mode with selection 1
+    std::string path = m_CurrentPath;
+    if (dLGDirectoryMode && m_SelectedFileNames.size() == 1) {
         std::string selectedDirectory = fileNameBuffer;
-        std::string path              = m_CurrentPath;
         if (!selectedDirectory.empty() && selectedDirectory != ".") {
             path += IGFD::Utils::GetPathSeparator() + selectedDirectory;
         }
-        return path;
     }
-    return m_CurrentPath;  // if file mode
+#ifdef _IGFD_WIN_
+    if (path == fsRoot && !path.empty() && path.back() == ':') path.push_back(PATH_SEP);
+#endif
+    return path;
 }
 
 std::string IGFD::FileManager::GetResultingFileName(FileDialogInternal& vFileDialogInternal, IGFD_ResultMode vFlag) {
@@ -2736,6 +2727,8 @@ std::string IGFD::FileManager::GetResultingFilePathName(FileDialogInternal& vFil
             } else {                                                                                                        // #144, else concate path with current filename
 #ifdef _IGFD_UNIX_
                 if (fsRoot != result)
+#else
+                if (result.empty() || result.back() != PATH_SEP)
 #endif  // _IGFD_UNIX_
                 {
                     result += IGFD::Utils::GetPathSeparator();
@@ -2757,6 +2750,8 @@ std::map<std::string, std::string> IGFD::FileManager::GetResultingSelection(File
             auto result = result_path;
 #ifdef _IGFD_UNIX_
             if (fsRoot != result)
+#else
+            if (result.empty() || result.back() != PATH_SEP)
 #endif  // _IGFD_UNIX_
             {
                 result += IGFD::Utils::GetPathSeparator();

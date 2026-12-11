@@ -1,4 +1,5 @@
 #include "cli/legacy_gui_options.hpp"
+#include "cli/legacy_player_mp4.hpp"
 #include "cli/legacy_player_snapshot.hpp"
 #include "platform/utf8_path.hpp"
 
@@ -89,6 +90,22 @@ int main(int argc, char *argv[]) {
   auto sequence = sequenceOptions(*parsed.value);
   if (!sequence)
     return 1;
+
+  if (const auto &mp4 = parsed.value->mp4) {
+    auto output = nativePath(mp4->output_utf8, "invalid MP4 output path");
+    if (!output)
+      return 1;
+    try {
+      const auto frames =
+          kpt::cli::runPlayerMp4(*sequence, *output, *mp4, parsed.value->fps,
+                                 parsed.value->style.color_by);
+      spdlog::info("wrote MP4 with {} frames", frames);
+      return 0;
+    } catch (const std::exception &error) {
+      spdlog::error("{}", error.what());
+      return 1;
+    }
+  }
 
   if (parsed.value->snapshot) {
     auto prefix = nativePath(parsed.value->snapshot->output_prefix_utf8,

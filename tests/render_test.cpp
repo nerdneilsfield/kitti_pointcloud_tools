@@ -778,3 +778,142 @@ TEST_CASE("finished native output rejects later writes", "[render][platform]") {
   REQUIRE(file->finish());
   REQUIRE_FALSE(file->write(byte));
 }
+
+TEST_CASE("render colormaps match GUI palette samples", "[render]") {
+  using kpt::evaluateRenderColorMap;
+  using kpt::RenderColorMap;
+  using Color = std::array<float, 3>;
+  CHECK(evaluateRenderColorMap(RenderColorMap::Viridis, -1.0F) ==
+        Color{0.267004F, 0.004874F, 0.329415F});
+  CHECK(evaluateRenderColorMap(RenderColorMap::Viridis, 0.25F) ==
+        Color{0.229739F, 0.322361F, 0.545706F});
+  CHECK(evaluateRenderColorMap(RenderColorMap::Viridis, 0.5F) ==
+        Color{0.127568F, 0.566949F, 0.550556F});
+  CHECK(evaluateRenderColorMap(RenderColorMap::Viridis, 0.75F) ==
+        Color{0.369214F, 0.788888F, 0.382914F});
+  CHECK(evaluateRenderColorMap(RenderColorMap::Viridis, 2.0F) ==
+        Color{0.993248F, 0.906157F, 0.143936F});
+  const auto between = evaluateRenderColorMap(RenderColorMap::Viridis, 0.125F);
+  CHECK(between[0] == Approx(0.2483715));
+  CHECK(between[1] == Approx(0.1636175));
+  CHECK(between[2] == Approx(0.4375605));
+
+  CHECK(evaluateRenderColorMap(RenderColorMap::Turbo, 0.0F) ==
+        Color{0.13572138F, 0.09140261F, 0.10667330F});
+  CHECK(evaluateRenderColorMap(RenderColorMap::Plasma, 0.5F) ==
+        Color{0.798216F, 0.280197F, 0.469538F});
+  CHECK(evaluateRenderColorMap(RenderColorMap::Inferno, 0.5F) ==
+        Color{0.735700F, 0.215900F, 0.330200F});
+  CHECK(evaluateRenderColorMap(RenderColorMap::Magma, 0.5F) ==
+        Color{0.716387F, 0.214982F, 0.475290F});
+  CHECK(evaluateRenderColorMap(RenderColorMap::Grayscale, 0.5F) ==
+        Color{0.5F, 0.5F, 0.5F});
+  CHECK(evaluateRenderColorMap(RenderColorMap::Hot, 0.5F) ==
+        Color{1.0F, 0.5F, 0.0F});
+  CHECK(evaluateRenderColorMap(RenderColorMap::Jet, 0.5F) ==
+        Color{0.0F, 1.0F, 1.0F});
+  CHECK(evaluateRenderColorMap(RenderColorMap::Spring, 0.25F) ==
+        Color{1.0F, 0.25F, 0.75F});
+  CHECK(evaluateRenderColorMap(RenderColorMap::Autumn, 0.25F) ==
+        Color{1.0F, 0.25F, 0.0F});
+}
+
+TEST_CASE("camera paths ease between views and wrap azimuth", "[render]") {
+  using kpt::interpolateCameraAngle;
+  const std::array<kpt::CameraAngle, 3> views{
+      {{170, 10}, {-170, 50}, {-10, 90}}};
+  const auto fixed = interpolateCameraAngle(std::span{views}.first(1), 3, 9);
+  CHECK(fixed.azimuth_deg == 170.0F);
+  CHECK(fixed.elevation_deg == 10.0F);
+  CHECK(interpolateCameraAngle(views, 0, 1).azimuth_deg == 170.0F);
+  CHECK(interpolateCameraAngle(views, 0, 9).azimuth_deg == 170.0F);
+  CHECK(interpolateCameraAngle(views, 1, 9).azimuth_deg == Approx(173.125));
+  const auto crossing = interpolateCameraAngle(views, 2, 9);
+  CHECK(crossing.azimuth_deg == Approx(180.0F));
+  CHECK(crossing.elevation_deg == Approx(30.0F));
+  CHECK(interpolateCameraAngle(views, 4, 9).azimuth_deg == -170.0F);
+  const auto rising = interpolateCameraAngle(views, 6, 9);
+  CHECK(rising.azimuth_deg == Approx(-90.0F));
+  CHECK(rising.elevation_deg == Approx(70.0F));
+  CHECK(interpolateCameraAngle(views, 8, 9).elevation_deg == 90.0F);
+}
+
+TEST_CASE(
+    "camera render uses Viridis for intensity and flat intensity fallback",
+    "[render]") {
+  auto cloud = std::make_shared<kpt::PointCloudIRGB>();
+  kpt::PointT lower{};
+  lower.z = -1.0F;
+  lower.intensity = 1.0F;
+  lower.r = 100;
+  cloud->push_back(lower);
+  kpt::PointT higher{};
+  higher.z = 1.0F;
+  higher.r = 160;
+  cloud->push_back(higher);
+
+  using RGB8 = std::array<std::uint8_t, 3>;
+  const auto contains_color = [](const kpt::ImageRGB8 &image, RGB8 color) {
+    for (std::size_t i = 0; i < image.pixels().size(); i += 3) {
+      if (std::equal(color.begin(), color.end(), image.pixels().data() + i))
+        return true;
+    }
+    return false;
+  };
+  kpt::RenderOpts opts;
+  opts.width = 32;
+  opts.height = 32;
+  opts.color_map = kpt::RenderColorMap::Viridis;
+  opts.color_mode = kpt::RenderColorMode::Intensity;
+  const auto intensity = kpt::renderCameraView(cloud, opts, {0, 0});
+  CHECK(intensity.pixel(16, 2)[0] == 68);
+  CHECK(intensity.pixel(16, 30)[0] == 253);
+
+  cloud->points.front().intensity = 0.0F;
+  const auto fallback = kpt::renderCameraView(cloud, opts, {0, 0});
+  CHECK(fallback.pixel(16, 2)[0] == 253);
+  CHECK(fallback.pixel(16, 30)[0] == 68);
+  opts.color_mode = kpt::RenderColorMode::Z;
+  CHECK_FALSE(
+      imagesDiffer(fallback, kpt::renderCameraView(cloud, opts, {0, 0})));
+
+  cloud->points.pop_back();
+  opts.color_mode = kpt::RenderColorMode::Intensity;
+  CHECK(contains_color(kpt::renderCameraView(cloud, opts, {0, 0}),
+                       {33, 145, 140}));
+  opts.color_mode = kpt::RenderColorMode::RGB;
+  CHECK(
+      contains_color(kpt::renderCameraView(cloud, opts, {0, 0}), {100, 0, 0}));
+}
+
+TEST_CASE("camera render keeps heading near the poles", "[render]") {
+  auto cloud = std::make_shared<kpt::PointCloudIRGB>();
+  kpt::PointT point{};
+  point.x = 2.0F;
+  point.r = 255;
+  cloud->push_back(point);
+  point.x = -2.0F;
+  point.r = 0;
+  point.g = 255;
+  cloud->push_back(point);
+
+  kpt::RenderOpts opts;
+  opts.width = 64;
+  opts.height = 64;
+  opts.color_mode = kpt::RenderColorMode::RGB;
+  for (const float elevation : {80.0F, 85.0F, 90.0F}) {
+    const auto image = kpt::renderCameraView(cloud, opts, {-90.0F, elevation});
+    int red_pixels_on_right = 0;
+    int green_pixels_on_left = 0;
+    for (int y = 0; y < image.height(); ++y) {
+      for (int x = 0; x < image.width(); ++x) {
+        const auto *pixel = image.pixel(x, y);
+        red_pixels_on_right += pixel[0] == 255 && x > image.width() / 2;
+        green_pixels_on_left += pixel[1] == 255 && x < image.width() / 2;
+      }
+    }
+    CAPTURE(elevation);
+    CHECK(red_pixels_on_right > 0);
+    CHECK(green_pixels_on_left > 0);
+  }
+}

@@ -4,6 +4,8 @@
 #include <array>
 #include <cstddef>
 #include <filesystem>
+#include <optional>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -14,6 +16,23 @@ namespace kpt {
 
 enum class RenderColorMode { Auto, RGB, Intensity, Z, Solid };
 enum class RenderProjection { Orthographic, Perspective };
+enum class RenderColorMap {
+  Turbo,
+  Viridis,
+  Plasma,
+  Inferno,
+  Magma,
+  Grayscale,
+  Hot,
+  Jet,
+  Spring,
+  Autumn
+};
+
+struct CameraAngle {
+  float azimuth_deg;
+  float elevation_deg;
+};
 
 struct RenderOpts {
   int width = 640;
@@ -27,6 +46,7 @@ struct RenderOpts {
                              View::Top,           View::Bottom,
                              View::TopRightFront, View::TopLeftFront,
                              View::BotRightFront, View::BotLeftFront};
+  std::optional<RenderColorMap> color_map;
 };
 
 struct RenderCloudStats {
@@ -47,6 +67,14 @@ enum class ImageWriteStatus { Written, Skipped };
 std::string_view viewName(View view);
 std::string_view renderColorModeName(RenderColorMode mode);
 std::string_view renderProjectionName(RenderProjection projection);
+std::array<float, 3> evaluateRenderColorMap(RenderColorMap map, float value);
+
+CameraAngle cameraAngle(View view);
+CameraAngle interpolateCameraAngle(std::span<const CameraAngle> views,
+                                   std::size_t frame, std::size_t frame_count);
+ImageRGB8 renderCameraView(const PointCloudIRGBConstPtr &cloud,
+                           const RenderOpts &opts, CameraAngle angle,
+                           std::stop_token stop = {});
 
 ImageWriteStatus writeImageAtomic(const std::filesystem::path &output,
                                   ImageView image, bool overwrite,

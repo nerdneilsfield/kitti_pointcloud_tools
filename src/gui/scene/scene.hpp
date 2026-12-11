@@ -58,8 +58,8 @@ struct LayerStyle {
 // check. Review Share v3 accepts `path:`, `opaque:`, and
 // `sha256:<64 lower-case hex>` keys unchanged across endpoints. Path payloads
 // are valid UTF-8 without Unicode C0/C1 controls or DEL, and use normalized
-// generic absolute POSIX or drive-rooted syntax; keys made locally always use
-// "path:<absolute, lexically-normal generic path>". Every complete logical
+// generic absolute POSIX, drive-rooted, or UNC syntax. Windows extended path
+// prefixes are removed when constructing a key. Every complete logical
 // source_key, including its namespace prefix, is at most kMaxSourceKeyBytes
 // UTF-8 bytes.
 // Relative paths are resolved against the caller-supplied absolute base

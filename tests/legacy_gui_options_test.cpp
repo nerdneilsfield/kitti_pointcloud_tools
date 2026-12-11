@@ -241,3 +241,125 @@ TEST_CASE("legacy player parser rejects unsafe values", "[cli][player]") {
   CHECK(unknown.error == "unknown option: --wat");
   CHECK_FALSE(huge_png);
 }
+
+TEST_CASE("player MP4 parser supplies headless video defaults",
+          "[cli][player]") {
+  const auto parsed = player(std::array<std::string_view, 4>{
+      "-i", "frames", "--mp4", "输出/序列.mp4"});
+
+  REQUIRE(parsed);
+  REQUIRE(parsed.value->mp4);
+  const auto &mp4 = *parsed.value->mp4;
+  CHECK(mp4.output_utf8 == "输出/序列.mp4");
+  CHECK(mp4.render.width == 1280);
+  CHECK(mp4.render.height == 720);
+  CHECK(mp4.render.fov == 60.0F);
+  CHECK(mp4.render.projection == kpt::RenderProjection::Perspective);
+  CHECK(mp4.render.trim_percent == 1.0F);
+  CHECK(mp4.render.color_map == kpt::RenderColorMap::Viridis);
+  CHECK(parsed.value->fps == 10);
+  CHECK(parsed.value->style.color_by == kpt::ColorBy::Intensity);
+  REQUIRE(mp4.views.size() == 1);
+  CHECK(mp4.views.front().azimuth_deg == Approx(45.0F));
+  CHECK(mp4.views.front().elevation_deg == Approx(35.26439F));
+}
+
+TEST_CASE("player MP4 parser maps video and sequence options",
+          "[cli][player]") {
+  const std::string_view args[]{"-i",
+                                "frames",
+                                "--mp4-w",
+                                "321",
+                                "--mp4=path with spaces.MP4",
+                                "--mp4-h=241",
+                                "--mp4-projection",
+                                "orthographic",
+                                "--mp4-fov",
+                                "75",
+                                "--mp4-trim-percent",
+                                "+0.5",
+                                "--mp4-views",
+                                "topfront, 45:20, -45:25",
+                                "--mp4-colormap",
+                                "magma",
+                                "-f",
+                                "24",
+                                "-c",
+                                "label",
+                                "-g",
+                                "*.bin",
+                                "--label-dir",
+                                "labels",
+                                "--poses",
+                                "red.csv",
+                                "--poses2",
+                                "green.csv"};
+  const auto parsed = kpt::cli::parsePlayerArgs(args);
+
+  REQUIRE(parsed);
+  REQUIRE(parsed.value->mp4);
+  const auto &mp4 = *parsed.value->mp4;
+  CHECK(mp4.output_utf8 == "path with spaces.MP4");
+  CHECK(mp4.render.width == 321);
+  CHECK(mp4.render.height == 241);
+  CHECK(mp4.render.fov == 75.0F);
+  CHECK(mp4.render.projection == kpt::RenderProjection::Orthographic);
+  CHECK(mp4.render.trim_percent == 0.5F);
+  CHECK(mp4.render.color_map == kpt::RenderColorMap::Magma);
+  REQUIRE(mp4.views.size() == 3);
+  CHECK(mp4.views[0].azimuth_deg == 0.0F);
+  CHECK(mp4.views[0].elevation_deg == Approx(35.26439F));
+  CHECK(mp4.views[1].azimuth_deg == 45.0F);
+  CHECK(mp4.views[1].elevation_deg == 20.0F);
+  CHECK(mp4.views[2].azimuth_deg == -45.0F);
+  CHECK(mp4.views[2].elevation_deg == 25.0F);
+  CHECK(parsed.value->fps == 24);
+  CHECK(parsed.value->style.color_by == kpt::ColorBy::Label);
+  CHECK(parsed.value->glob == "*.bin");
+  CHECK(parsed.value->label_dir_utf8 == "labels");
+  CHECK(parsed.value->poses_utf8 == "red.csv");
+  CHECK(parsed.value->poses2_utf8 == "green.csv");
+}
+
+TEST_CASE("player MP4 expands all camera presets", "[cli][player]") {
+  const auto parsed = player(std::array<std::string_view, 6>{
+      "-i", "frames", "--mp4", "out.mp4", "--mp4-views", "all"});
+  REQUIRE(parsed);
+  REQUIRE(parsed.value->mp4);
+  const auto &views = parsed.value->mp4->views;
+  REQUIRE(views.size() == 11);
+  CHECK(views.front().azimuth_deg == 0.0F);
+  CHECK(views.front().elevation_deg == 0.0F);
+  CHECK(views.back().elevation_deg == Approx(35.26439F));
+}
+
+TEST_CASE("player MP4 parser rejects invalid video arguments",
+          "[cli][player]") {
+  constexpr std::string_view invalid_flags[]{"--mp4=",
+                                             "--mp4=out.avi",
+                                             "--mp4-w=0",
+                                             "--mp4-h=-1",
+                                             "--mp4-w=715827882",
+                                             "--mp4-fov=180",
+                                             "--mp4-fov=nan",
+                                             "--mp4-projection=fisheye",
+                                             "--mp4-trim-percent=50",
+                                             "--mp4-colormap=rainbow",
+                                             "--mp4-views=",
+                                             "--mp4-views=front,",
+                                             "--mp4-views=sideways",
+                                             "--mp4-views=1:2:3",
+                                             "--mp4-views=1:",
+                                             "--mp4-views=0:91",
+                                             "--mp4-views=inf:10",
+                                             "--snapshot=out"};
+  for (const auto flag : invalid_flags) {
+    CAPTURE(flag);
+    CHECK_FALSE(player(std::array<std::string_view, 4>{
+        "-i", "frames", "--mp4=out.mp4", flag}));
+  }
+
+  CHECK_FALSE(
+      player(std::array<std::string_view, 3>{"-i", "frames", "--mp4-w=300"}));
+  CHECK_FALSE(player(std::array<std::string_view, 3>{"-i", "frames", "--mp4"}));
+}

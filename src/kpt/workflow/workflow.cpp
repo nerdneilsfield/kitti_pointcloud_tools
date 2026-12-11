@@ -4,6 +4,7 @@
 
 #include "kpt/io/io.hpp"
 #include "kpt/label/label.hpp"
+#include "platform/detail/input_status.hpp"
 #include "platform/utf8_path.hpp"
 
 #include <algorithm>
@@ -190,7 +191,7 @@ PosesReadResult readPoses(const std::filesystem::path &path, std::uint8_t r,
                           std::uint8_t g, std::uint8_t b,
                           std::stop_token stop = std::stop_token{}) {
   std::error_code type_error;
-  const auto status = std::filesystem::symlink_status(path, type_error);
+  const auto status = platform::detail::inputStatus(path, type_error);
   if (type_error || std::filesystem::is_symlink(status) ||
       !std::filesystem::is_regular_file(status)) {
     throw std::runtime_error("poses is not a regular file: " +
@@ -253,27 +254,31 @@ PosesReadResult readPoses(const std::filesystem::path &path, std::uint8_t r,
 std::vector<std::filesystem::path> enumerate(const std::filesystem::path &dir,
                                              const std::string &glob) {
   std::error_code directory_error;
-  const auto directory_status =
-      std::filesystem::symlink_status(dir, directory_error);
+  const auto directory_status = platform::detail::inputStatus(dir, directory_error);
   if (directory_error || std::filesystem::is_symlink(directory_status) ||
       !std::filesystem::is_directory(directory_status)) {
     throw std::runtime_error("not a directory: " + displayPath(dir));
   }
 
   std::vector<std::filesystem::path> files;
-  for (const auto &entry : std::filesystem::directory_iterator(dir)) {
+  std::filesystem::directory_iterator entry(dir, directory_error), end;
+  for (; !directory_error && entry != end; entry.increment(directory_error)) {
     std::error_code entry_error;
-    const auto status = entry.symlink_status(entry_error);
+    const auto status = platform::detail::inputStatus(entry->path(), entry_error);
     if (entry_error || std::filesystem::is_symlink(status) ||
         !std::filesystem::is_regular_file(status))
       continue;
-    const auto filename_result = platform::pathToUtf8(entry.path().filename());
+    const auto filename_result = platform::pathToUtf8(entry->path().filename());
     if (!filename_result)
       continue;
     const auto &filename = filename_result.value();
     if (matchGlob(glob, filename)) {
-      files.push_back(entry.path());
+      files.push_back(entry->path());
     }
+  }
+  if (directory_error) {
+    throw std::runtime_error("cannot enumerate directory " + displayPath(dir) +
+                             ": " + directory_error.message());
   }
   sortSequencePaths(files);
   return files;

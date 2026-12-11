@@ -10,6 +10,16 @@
 #include <stop_token>
 #include <string>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace {
 
 class TemporaryDirectory {
@@ -107,6 +117,96 @@ TEST_CASE("inspection share round trips review semantics without runtime IDs",
   REQUIRE(resolved.has_value());
   REQUIRE(*resolved == source.lexically_normal());
 }
+
+TEST_CASE("inspection share preserves UNC identity and only rebases local sources",
+          "[inspection_share][unc]") {
+  TemporaryDirectory directory;
+  const auto share_file = directory.path() / "review.kpt-review.json";
+  const std::string source_key = "path://server/share/reviews/clouds/点云.pcd";
+  kpt::gui::Scene scene;
+  static_cast<void>(scene.addLayer(source_key));
+  kpt::gui::InspectionSettings settings;
+
+  const auto document =
+      kpt::gui::InspectionShareFile::capture(scene, settings, share_file);
+  REQUIRE(document.layers.size() == 1);
+  CHECK_FALSE(document.layers.front().relative_source_path);
+  kpt::gui::InspectionShareFile store(share_file);
+  REQUIRE(store.save(document, true).status ==
+          kpt::gui::InspectionShareSaveStatus::Written);
+  kpt::gui::InspectionShareDocument loaded;
+  REQUIRE(store.load(loaded));
+  REQUIRE(loaded.layers.size() == 1);
+  CHECK(loaded.layers.front().source_key == source_key);
+  CHECK_FALSE(kpt::gui::InspectionShareFile::resolveSourcePath(
+      share_file, loaded.layers.front()));
+
+#ifdef _WIN32
+  for (const auto *root : {LR"(\\server\share\reviews)",
+                           LR"(\\?\UNC\server\share\reviews)"}) {
+    const std::filesystem::path network_directory{root};
+    const auto network_share = network_directory / "review.kpt-review.json";
+    const auto network_document =
+        kpt::gui::InspectionShareFile::capture(scene, settings, network_share);
+    REQUIRE(network_document.layers.size() == 1);
+    const std::filesystem::path relative_source{u8R"(clouds\点云.pcd)"};
+    CHECK(network_document.layers.front().relative_source_path == relative_source);
+    CHECK(kpt::gui::InspectionShareFile::resolveSourcePath(
+              network_share, network_document.layers.front()) ==
+          network_directory / relative_source);
+  }
+#endif
+}
+
+#ifdef _WIN32
+TEST_CASE("inspection share rebases a canonical source through a drive alias",
+          "[inspection_share][windows]") {
+  TemporaryDirectory directory;
+  const auto root = std::filesystem::canonical(directory.path());
+  const auto reviews = root / "reviews";
+  std::filesystem::create_directories(reviews / "clouds");
+
+  // A session-local drive alias exercises the root change without an SMB share.
+  const DWORD drives = ::GetLogicalDrives();
+  REQUIRE(drives != 0);
+  wchar_t letter = L'Z';
+  while (letter >= L'D' && (drives & (1UL << (letter - L'A'))) != 0)
+    --letter;
+  REQUIRE(letter >= L'D');
+  struct DriveAlias {
+    std::wstring name;
+    std::filesystem::path target;
+    bool created = ::DefineDosDeviceW(DDD_NO_BROADCAST_SYSTEM, name.c_str(),
+                                      target.c_str()) != FALSE;
+    ~DriveAlias() {
+      if (created) {
+        ::DefineDosDeviceW(DDD_NO_BROADCAST_SYSTEM | DDD_REMOVE_DEFINITION |
+                               DDD_EXACT_MATCH_ON_REMOVE,
+                           name.c_str(), target.c_str());
+      }
+    }
+  };
+  const DriveAlias drive{std::wstring(1, letter) + L':', root};
+  REQUIRE(drive.created);
+  const auto share_file = std::filesystem::path(drive.name + L'\\') / "reviews" /
+                          "review.kpt-review.json";
+  REQUIRE(share_file.root_name() != reviews.root_name());
+  REQUIRE(std::filesystem::weakly_canonical(share_file.parent_path()) ==
+          reviews);
+
+  const std::filesystem::path inside{LR"(clouds\scan.pcd)"};
+  kpt::gui::Scene scene;
+  static_cast<void>(
+      scene.addLayer(kpt::gui::pathSourceKey(reviews / inside, {})));
+  static_cast<void>(
+      scene.addLayer(kpt::gui::pathSourceKey(root / "outside.pcd", {})));
+  const auto document =
+      kpt::gui::InspectionShareFile::capture(scene, {}, share_file);
+  REQUIRE(document.layers.size() == 2);
+  CHECK(document.layers[0].relative_source_path == inside);
+  CHECK_FALSE(document.layers[1].relative_source_path);
+}
+#endif
 
 TEST_CASE("inspection share keeps missing source paths unresolved",
           "[inspection_share]") {

@@ -122,8 +122,8 @@ void setError(std::string *error, std::string message) {
     }
   }
   const auto normalized = path.lexically_normal();
-  const auto raw = path.generic_string();
-  return raw != "." && !raw.empty() && normalized.generic_string() == raw;
+  const auto raw = path.generic_u8string();
+  return raw != u8"." && !raw.empty() && normalized.generic_u8string() == raw;
 }
 
 [[nodiscard]] std::filesystem::path
@@ -145,15 +145,41 @@ relativePathForSource(std::string_view source_key,
   if (!isPathSourceKey(source_key)) {
     return std::nullopt;
   }
-  const std::filesystem::path source{
-      std::string{source_key.substr(kPathSourcePrefix.size())}};
+  const auto payload = source_key.substr(kPathSourcePrefix.size());
+#ifndef _WIN32
+  if (payload.starts_with("//"))
+    return std::nullopt;
+#endif
+  std::filesystem::path source{std::u8string(payload.begin(), payload.end())};
+  source.make_preferred();
   if (!source.is_absolute()) {
     // A foreign platform's path: key is still a valid logical identity, but
     // never becomes a local location merely because this process re-exports.
     return std::nullopt;
   }
-  const auto relative =
-      source.lexically_relative(absoluteSharePath(share_file).parent_path());
+  auto directory = absoluteSharePath(share_file).parent_path();
+#ifdef _WIN32
+  const auto preferredDirectory = [](std::filesystem::path path) {
+    path.make_preferred();
+    if (path.native().starts_with(L"\\\\?\\")) {
+      const auto key = pathSourceKey(path, {});
+      path = std::u8string(key.begin() + kPathSourcePrefix.size(), key.end());
+      path.make_preferred();
+    }
+    return path;
+  };
+  auto normalized = preferredDirectory(directory);
+  if (source.root_name() != normalized.root_name()) {
+    // Source keys use canonical paths, which can resolve mapped drives to UNC.
+    std::error_code error;
+    auto canonical = std::filesystem::weakly_canonical(directory, error);
+    if (error)
+      return std::nullopt;
+    normalized = preferredDirectory(std::move(canonical));
+  }
+  directory = std::move(normalized);
+#endif
+  const auto relative = source.lexically_relative(directory);
   if (!validRelativeSourcePath(relative)) {
     return std::nullopt;
   }
@@ -365,8 +391,10 @@ void validateDocument(const InspectionShareDocument &document) {
     output +=
         "{\"source_key\":\"" + escape(layer.source_key) + "\",\"source_path\":";
     if (layer.relative_source_path.has_value()) {
-      output +=
-          "\"" + escape(layer.relative_source_path->generic_string()) + "\"";
+      const auto path = layer.relative_source_path->generic_u8string();
+      const std::string_view utf8{reinterpret_cast<const char *>(path.data()),
+                                  path.size()};
+      output += "\"" + escape(utf8) + "\"";
     } else {
       output += "null";
     }
@@ -791,7 +819,8 @@ private:
   [[nodiscard]] std::optional<std::filesystem::path> optionalPath() {
     if (null())
       return std::nullopt;
-    const std::filesystem::path value{string()};
+    const auto utf8 = string();
+    const std::filesystem::path value{std::u8string(utf8.begin(), utf8.end())};
     if (!validRelativeSourcePath(value)) {
       fail("share source path must be normalized relative");
     }
